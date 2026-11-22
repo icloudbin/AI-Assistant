@@ -755,4 +755,48 @@ check("without a session plain placeholders are used", R("jane@x.com") === "[EMA
   check("lower-case words after a cue are still not a name", R("my name is very important to me") === "my name is very important to me", R("my name is very important to me"));
 }
 
+// ---- Code analysis, round 3 (v1.10.180): R3-02 -------------------------------
+// Personal data percent-encoded inside a URL.
+{
+  // [input, expected]: the address is decoded for the rules and replaced only when something was redacted.
+  const URLS = [
+    ["https://shop.example.com/confirm?email=john.smith%40example.com&order=1234", "https://shop.example.com/confirm?email=[EMAIL]&order=1234"],
+    ["https://shop.example.com/unsubscribe?e=john%2Bpromo%40example.com", "https://shop.example.com/unsubscribe?e=[EMAIL]"],
+    ["mailto:john%40example.com?subject=Hi", "mailto:[EMAIL]?subject=Hi"],
+    ["see https://example.com/?card=4111%201111%201111%201111 now", "see https://example.com/?card=[CREDIT_CARD] now"],
+    ["https://example.com/?name=John%20Smith&phone=416-555-0199", "https://example.com/?name=[NAME]&phone=[PHONE]"],
+    // a stray % or an invalid byte sequence next to a valid escape does not hide it
+    ["https://x.example/?e=a%40b.com,100%off", "https://x.example/?e=[EMAIL],100%off"],
+    ["https://x.example/?q=%E0%A4%A&e=a%40b.com", "https://x.example/?q=%E0%A4%A&e=[EMAIL]"],
+  ];
+  for (const [input, expected] of URLS) check(`percent-encoded personal data in a URL is redacted: ${input}`, R(input) === expected, R(input));
+  for (const url of ["https://example.com/search?q=100%25+juice&page=2", "50% off at https://example.com/a%20b/c", "https://example.com/?x=%E0%A4%A", "https://example.com/caf%C3%A9/menu.html"]) {
+    check(`a percent-encoded URL without personal data keeps its spelling: ${url}`, R(url) === url, R(url));
+  }
+  check("an encoded address that is not in a URL is outside this rule (no scheme, nothing to anchor on)", R("e=john%40example.com") === "e=john%40example.com", R("e=john%40example.com"));
+  {
+    const s = createRedactionSession();
+    const out = R("Open https://shop.example.com/c?e=john%40example.com and write to jane@example.org", s);
+    check("an encoded and a plain address get distinct numbered placeholders", out === "Open https://shop.example.com/c?e=[EMAIL#1] and write to [EMAIL#2]", out);
+    check("... and both are restored (the address in its decoded form)", restorePlaceholders(out, s) === "Open https://shop.example.com/c?e=john@example.com and write to jane@example.org", restorePlaceholders(out, s));
+  }
+  {
+    const s = createRedactionSession();
+    const out = R("keep [EMAIL#1] literal; open https://x.example/?e=a%40b.com", s);
+    check("a literal [EMAIL#1] in the text keeps its number; the URL's address gets another", out === "keep [EMAIL#1] literal; open https://x.example/?e=[EMAIL#2]", out);
+    check("... and only the generated placeholder is restored", restorePlaceholders(out, s) === "keep [EMAIL#1] literal; open https://x.example/?e=a@b.com", restorePlaceholders(out, s));
+  }
+  {
+    const s = createRedactionSession();
+    const out = redactOutbound({ question: "what is this page?", pageContext: { url: "https://shop.example.com/c?email=john%40example.com", text: "Hi" } }, s);
+    check("redactOutbound redacts an encoded address in the page URL", out.pageContext.url === "https://shop.example.com/c?email=[EMAIL#1]" && out.question === "what is this page?", JSON.stringify(out));
+  }
+  {
+    // a markdown link as the page reader writes it, and a page URL, in one request
+    const s = createRedactionSession();
+    const out = R("[Confirm](https://shop.example.com/c?email=john%40example.com) or [write](mailto:jane%40example.org)", s);
+    check("links in markdown: the closing parenthesis stays", out === "[Confirm](https://shop.example.com/c?email=[EMAIL#1]) or [write](mailto:[EMAIL#2])", out);
+  }
+}
+
 process.exit(failed ? 1 : 0);

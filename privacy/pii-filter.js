@@ -729,13 +729,41 @@ function foldFullWidth(text) {
   return text.replace(FULLWIDTH_FOLD_RE, (c) => (c.charCodeAt(0) === 0x3000 ? " " : String.fromCharCode(c.charCodeAt(0) - 0xFEE0)));
 }
 
+// URLs carry personal data percent-encoded ("?email=john%40example.com",
+// "name=John%20Smith", "mailto:a%40b.com"): the rules never see an "@" or a space
+// there. A candidate URL that holds an escape is decoded and run through the same
+// rules (the `depth` argument of redactSensitive keeps that from recursing). It
+// replaces the original only when something was redacted, so a URL without
+// personal data keeps its exact spelling. The links the page reader hands over
+// are absolute http(s) and mailto: URLs (content.js), which is what is matched.
+// The candidate is a plain non-whitespace run (linear). Escapes are decoded run
+// by run, so a stray "%" or an invalid byte sequence next to a valid escape does
+// not stop the valid one from being read.
+const PCT_URL_CANDIDATE_RE = /(?:https?:\/\/|mailto:)\S+/gi;
+const PCT_RUN_RE = /(?:%[0-9A-Fa-f]{2})+/g;
+function decodePercentRuns(url) {
+  return url.replace(PCT_RUN_RE, (run) => {
+    try { return decodeURIComponent(run); } catch { return run; }
+  });
+}
+function redactPercentEncodedUrls(text, session) {
+  return text.replace(PCT_URL_CANDIDATE_RE, (url) => {
+    const decoded = decodePercentRuns(url);
+    if (decoded === url) return url;
+    const redacted = redactSensitive(decoded, session, 1);
+    return redacted === decoded ? url : redacted;
+  });
+}
+
 // With a session, placeholders are numbered and remembered; without one the
-// plain placeholders ([EMAIL]) are produced.
-export function redactSensitive(text, session = null) {
+// plain placeholders ([EMAIL]) are produced. `depth` is internal: 1 marks the
+// decoded copy of a URL (see above), which is not decoded again.
+export function redactSensitive(text, session = null, depth = 0) {
   if (typeof text !== "string" || !text) return text;
   // Reserve literal placeholder-shaped tokens BEFORE any rule runs, so a real
   // value never gets the same number as text such as "use [EMAIL#1] literally".
   reservePlaceholders(text, session);
+  if (depth === 0 && text.includes("%")) text = redactPercentEncodedUrls(text, session);
   let out = text;
   // `shadow` mirrors `out` with full-width characters folded to ASCII (see
   // above); null for text that has none, which is matched exactly as it stands.
