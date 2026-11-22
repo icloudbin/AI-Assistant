@@ -38,6 +38,11 @@ await test("a person-plausible 'Name:' value is redacted", () => {
   assert.equal(redactSensitive("User Name: Jane Doe"), "User Name: [NAME]");
 });
 
+await test("a 'Name:' value with accents is redacted whole", () => {
+  assert.equal(redactSensitive("Name: François Lefèvre"), "Name: [NAME]");
+  assert.equal(redactSensitive("Customer Name: Łukasz Kowalski"), "Customer Name: [NAME]");
+});
+
 await test("a non-person qualifier directly before the cue keeps the value", () => {
   assert.equal(redactSensitive("Product Name: Widget Pro"), "Product Name: Widget Pro");
   assert.equal(redactSensitive("File Name: Annual Report"), "File Name: Annual Report");
@@ -67,6 +72,14 @@ await test("every match in a long document is still redacted", () => {
 
 for (const unit of ["Name: John Smith\n", "Name: Bob ", "Name: "]) {
   await test(`480k characters of ${JSON.stringify(unit)} redact in under 1.5 s (was 8-19 s)`, () => {
+    const text = repeatTo(unit, 480000);
+    const t = ms(() => redactSensitive(text));
+    assert.ok(t < 1500, `took ${t.toFixed(0)} ms for ${text.length} characters`);
+  });
+}
+
+for (const unit of ["Name: José Álvarez\n", "Name: Élodie ", "Dear Zoë "]) {
+  await test(`480k characters of ${JSON.stringify(unit)} (letters beyond ASCII) redact in under 1.5 s`, () => {
     const text = repeatTo(unit, 480000);
     const t = ms(() => redactSensitive(text));
     assert.ok(t < 1500, `took ${t.toFixed(0)} ms for ${text.length} characters`);

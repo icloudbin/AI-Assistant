@@ -103,7 +103,7 @@ function nirValid(digits) {
   return Number(key) === Number(digits.slice(13));
 }
 
-const NAME_WORD = "[A-Z][a-zA-Z'’-]{1,24}";
+const NAME_WORD = "\\p{Lu}[\\p{L}\\p{M}'’-]{1,24}";
 const NAME_SEQ = `${NAME_WORD}(?:\\s+${NAME_WORD}){0,3}`;
 // Greetings ("Hello World", "Hi Everyone", "Dear Customer Support Team") are
 // followed by a capitalised word far more often than by a person's name. Only
@@ -581,19 +581,23 @@ const RULES = [
 
   // --- names (only with a clear cue) ---
   // "John Smith <john@x.com>" - but not "Please Contact Support Team <help@x.com>".
-  [new RegExp(`("?)(${NAME_SEQ})("?)(\\s*<\\[EMAIL(?:#\\d+)?\\]>)`, "g"), (m, q1, seq, q2, tail) => {
+  [new RegExp(`("?)(${NAME_SEQ})("?)(\\s*<\\[EMAIL(?:#\\d+)?\\]>)`, "gu"), (m, q1, seq, q2, tail) => {
     const parts = splitNameSeq(seq);
     return parts ? `${q1}${parts.lead.length ? `${parts.lead.join(" ")} ` : ""}[NAME]${q2}${tail}` : m;
   }],
   // Case-sensitive on purpose: with an "i" flag [A-Z] matches any letter, so
   // "this is very important" used to become "this is [NAME] ...". "this is" was
   // dropped altogether (far too common in ordinary prose).
-  [new RegExp(`((?:\\b[Mm]y name is|\\bI am called|\\bI'm called|\\bI’m called)\\s+)${NAME_SEQ}`, "g"), "$1[NAME]"],
-  [new RegExp(`(\\b(?:[Ff][Uu][Ll][Ll][ _-]?[Nn][Aa][Mm][Ee]|[Ff][Ii][Rr][Ss][Tt][ _-]?[Nn][Aa][Mm][Ee]|[Ll][Aa][Ss][Tt][ _-]?[Nn][Aa][Mm][Ee]|[Ss][Uu][Rr][Nn][Aa][Mm][Ee]|[Nn][Aa][Mm][Ee]|[Cc][Oo][Nn][Tt][Aa][Cc][Tt]|[Cc][Uu][Ss][Tt][Oo][Mm][Ee][Rr]|[Cc][Ll][Ii][Ee][Nn][Tt]|[Pp][Aa][Tt][Ii][Ee][Nn][Tt]|[Cc][Aa][Rr][Dd][Hh][Oo][Ll][Dd][Ee][Rr]|[Rr][Ee][Cc][Ii][Pp][Ii][Ee][Nn][Tt]|[Ss][Ee][Nn][Dd][Ee][Rr]|[Aa][Uu][Tt][Hh][Oo][Rr]|[Aa][Pp][Pp][Ll][Ii][Cc][Aa][Nn][Tt]|[Ee][Mm][Pp][Ll][Oo][Yy][Ee][Ee])\\s*[:=]\\s*)(${NAME_SEQ})`, "g"), (m, head, seq, offset, whole) => (
+  [new RegExp(`((?:\\b[Mm]y name is|\\bI am called|\\bI'm called|\\bI’m called|\\b[Jj]e m['’]appelle|\\b[Mm]on nom est|\\b[Mm]e llamo|\\b[Mm]i nombre es)\\s+)${NAME_SEQ}`, "gu"), "$1[NAME]"],
+  [new RegExp(`(\\b(?:[Ff][Uu][Ll][Ll][ _-]?[Nn][Aa][Mm][Ee]|[Ff][Ii][Rr][Ss][Tt][ _-]?[Nn][Aa][Mm][Ee]|[Ll][Aa][Ss][Tt][ _-]?[Nn][Aa][Mm][Ee]|[Ss][Uu][Rr][Nn][Aa][Mm][Ee]|[Nn][Aa][Mm][Ee]|[Cc][Oo][Nn][Tt][Aa][Cc][Tt]|[Cc][Uu][Ss][Tt][Oo][Mm][Ee][Rr]|[Cc][Ll][Ii][Ee][Nn][Tt]|[Pp][Aa][Tt][Ii][Ee][Nn][Tt]|[Cc][Aa][Rr][Dd][Hh][Oo][Ll][Dd][Ee][Rr]|[Rr][Ee][Cc][Ii][Pp][Ii][Ee][Nn][Tt]|[Ss][Ee][Nn][Dd][Ee][Rr]|[Aa][Uu][Tt][Hh][Oo][Rr]|[Aa][Pp][Pp][Ll][Ii][Cc][Aa][Nn][Tt]|[Ee][Mm][Pp][Ll][Oo][Yy][Ee][Ee])\\s*[:=]\\s*)(${NAME_SEQ})`, "gu"), (m, head, seq, offset, whole) => (
     splitNameSeq(seq) && !NON_PERSON_LABEL_RE.test(whole.slice(Math.max(0, offset - NON_PERSON_LABEL_WINDOW), offset)) && !isCodeValue(head, seq, whole, offset + m.length) ? `${head}[NAME]` : m
   )],
-  [new RegExp(`(\\b(?:Dear|Hi|Hello|Hey|Regards,|Sincerely,|Best,|Thanks,|Cheers,)\\s+)(${NAME_SEQ_SHORT})`, "g"), (m, cue, name) => (isGenericTarget(name.split(/\s+/)[0]) ? m : `${cue}[NAME]`)],
-  [new RegExp(`(\\b(?:Mr|Mrs|Ms|Miss|Dr|Prof)\\.?\\s+)(${NAME_SEQ})`, "g"), (m, title, name) => (
+  [new RegExp(`(\\b(?:[Nn]om|[Pp]rénom|[Nn]ombre|[Aa]pellidos?|[Cc]ontacto|[Dd]estinataire|[Dd]estinatario|[Rr]emitente|[Ee]xpéditeur)\\s*[:=]\\s*)(${NAME_SEQ})`, "gu"), (m, head, seq, offset, whole) => (
+    splitNameSeq(seq) && !isCodeValue(head, seq, whole, offset + m.length) ? `${head}[NAME]` : m
+  )],
+  [/((?:氏名|名前|お名前|ご担当者|担当者)\s*[:：]\s*)[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー々]{2,8}/gu, "$1[NAME]"],
+  [new RegExp(`(\\b(?:Dear|Hi|Hello|Hey|Regards,|Sincerely,|Best,|Thanks,|Cheers,)\\s+)(${NAME_SEQ_SHORT})`, "gu"), (m, cue, name) => (isGenericTarget(name.split(/\s+/)[0]) ? m : `${cue}[NAME]`)],
+  [new RegExp(`(\\b(?:Mr|Mrs|Ms|Miss|Dr|Prof)\\.?\\s+)(${NAME_SEQ})`, "gu"), (m, title, name) => (
     TITLE_BRAND_WORDS.has(name.split(/\s+/)[0].toLowerCase()) ? m : `${title}[NAME]`
   )],
   // The whole run is read (up to 40 characters) so that an organisation can be

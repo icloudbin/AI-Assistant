@@ -726,4 +726,33 @@ check("without a session plain placeholders are used", R("jane@x.com") === "[EMA
   }
 }
 
+// ---- Code analysis, round 3 (v1.10.180): R3-01 -------------------------------
+// Names beyond ASCII, and the French / Spanish / Japanese cues.
+{
+  // [input, parts of the name that must not survive]
+  const NAMES = [
+    ["My name is José Álvarez and I live here", ["José", "Álvarez"]],
+    ["Name: François Lefèvre", ["François", "Lefèvre"]],
+    ["Dear José,", ["José"]],
+    ["Hello Zoë, thanks", ["Zoë"]],
+    ["Name: Müller", ["Müller"]],
+    ["Name: Łukasz Kowalski", ["Łukasz", "Kowalski"]],
+    ["Mrs. Åsa Öberg wrote", ["Åsa", "Öberg"]],
+    ["From: José García <jose.garcia@example.com>", ["José", "García"]],
+    ["Me llamo Juan García", ["Juan", "García"]],
+    ["Je m'appelle Pierre Dupont", ["Pierre", "Dupont"]],
+    ["Mon nom est Élodie Martin", ["Élodie", "Martin"]],
+    ["Nom : Pierre Dupont", ["Pierre", "Dupont"]],
+    ["Nombre: Juan García", ["Juan", "García"]],
+    ["氏名：山田太郎", ["山田太郎"]],
+    ["名前：山田花子", ["山田花子"]],
+  ];
+  for (const [input, parts] of NAMES) {
+    const out = R(input);
+    check(`name beyond ASCII is redacted whole: ${input}`, out.includes("[NAME]") && parts.every((p) => !out.includes(p)) && !/\[NAME\]\p{L}/u.test(out), out);
+  }
+  check('ASCII "My name is Jane Doe" is unchanged by the Unicode letter classes', R("My name is Jane Doe") === "My name is [NAME]", R("My name is Jane Doe"));
+  check("lower-case words after a cue are still not a name", R("my name is very important to me") === "my name is very important to me", R("my name is very important to me"));
+}
+
 process.exit(failed ? 1 : 0);
