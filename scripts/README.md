@@ -11,6 +11,7 @@ None of these are loaded by the extension (they are not referenced from `manifes
 | `node scripts/test-request-keep-alive.mjs` | ARCH-01: immediate heartbeat, shared reference holds, serialized calls, retry after failure, and idempotent release |
 | `node scripts/test-stop-streaming.mjs` | B-02: STOP aborts an already-started stream (`fetchWithHeadersTimeout` + `readSse`), and timeout paths that must not change |
 | `node scripts/test-translate-replay.mjs` | B-03: replayed single-batch translation keeps trailing static lines; a translation request carries no conversation history; a line the model leaves alone because it is already in the target language (Chinese into Chinese, kanji into Japanese) is a finished line - no replay, no "lines were not translated" notice |
+| `node scripts/test-translate-retry.mjs` | R3-03: a rate-limited batch of a long translation waits the Retry-After the provider asked for (up to 60 s, never less than the 3 s / 6 s backoff), announces the pause once, stops at the usual notice when it stays refused, and a Stop ends the pause at once |
 | `node scripts/test-markdown-heading.mjs` | B-05: heading parser matches the old regex over adversarial short strings and passes performance checks |
 | `node scripts/test-markdown-render.mjs` | Markdown rendering and sanitization regression cases |
 | `node scripts/test-pii-name-perf.mjs` | B-06: PII name rule remains linear and behavior-compatible |
@@ -30,7 +31,7 @@ None of these are loaded by the extension (they are not referenced from `manifes
 | `node scripts/test-translation-paragraphs.mjs` | Translation paragraph and formatting preservation; which echoed lines count as untranslated (names and commands stay as they are, sentences do not, and a line in the target language's own script is accepted when the target is Chinese or Japanese) |
 | `node scripts/test-providers-messages.mjs` | Provider message construction and untrusted boundaries |
 | `node scripts/test-models.mjs` | Model catalog and model selection behavior |
-| `node scripts/test-openai-compatible.mjs` | OpenAI-compatible SSE parsing, timeouts, cancellation and response limits |
+| `node scripts/test-openai-compatible.mjs` | OpenAI-compatible SSE parsing, timeouts, cancellation and response limits, Retry-After parsing |
 | `node scripts/test-url-safety.mjs` | Remote image URL and SSRF destination policy |
 | `python scripts/test-sidepanel-context.py` | Side-panel "Read current page" checkbox against stubbed `chrome.*` APIs: checked by default, unchecking is remembered, quick actions still send the page, a failure while preparing a request does not lock the composer, and a translation request names the Preferred Translation Language as its target |
 

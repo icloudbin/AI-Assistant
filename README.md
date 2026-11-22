@@ -99,6 +99,7 @@ AI-Assistant/
     ├── test-sidepanel-context.py
     ├── test-stop-streaming.mjs
     ├── test-translate-replay.mjs
+    ├── test-translate-retry.mjs
     ├── test-translation-paragraphs.mjs
     ├── test-untrusted-boundary.mjs
     └── test-url-safety.mjs

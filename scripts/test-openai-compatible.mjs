@@ -4,7 +4,10 @@
 // integration-tested in the browser; here the shared machinery is driven
 // with synthetic Response bodies. Run:  node scripts/test-openai-compatible.mjs
 import assert from "node:assert/strict";
-import { readSse, openAICompatibleStreamError, providerHttpError, extractOpenAIDelta, fetchWithHeadersTimeout, streamGroq, readBoundedText, isModelUnavailableError, classifyProviderFailure, STREAM_MAX_BYTES, STREAM_MAX_REASONING_CHARS } from "../providers/openai-compatible.js";
+import { readSse, openAICompatibleStreamError, providerHttpError, extractOpenAIDelta, fetchWithHeadersTimeout, streamGroq, streamDeepSeek, streamOpenRouter, readBoundedText, isModelUnavailableError, classifyProviderFailure, STREAM_MAX_BYTES, STREAM_MAX_REASONING_CHARS } from "../providers/openai-compatible.js";
+// Namespace import for the Retry-After parser, so a build without it fails
+// the first assertion below instead of crashing the whole file at load time.
+import * as provider from "../providers/openai-compatible.js";
 import { MODELS, findKnownModel } from "../models.js";
 import { t } from "../i18n.js";
 
@@ -793,5 +796,106 @@ assert.equal(openAICompatibleStreamError({ error: { code: 500 } }), '{"code":500
   }
 }
 
-console.log("OK: openai-compatible — SSE reassembly, in-stream error release, empty-stream guard, stream-cut detection, stream timeout, JSON error body, content-part arrays, error mapping, Groq output-cap passthrough, retired-model error mapping, failure classification, OTPM cap fallback.");
+// ---------- Retry-After: a pre-stream 429/5xx carries how long the provider asked to wait ----------
+// The translation batch retry (background.js) used to wait a fixed 3 s / 6 s,
+// shorter than the pause Groq's per-minute limit asks for, so a long page
+// stopped halfway. The provider side: read the header strictly and hang it on
+// the error as `retryAfterMs`, next to `httpStatus`. How much of it to honour
+// is decided in background.js (test-translate-retry.mjs).
+{
+  const parse = provider.parseRetryAfterMs;
+  assert.equal(typeof parse, "function", "parseRetryAfterMs is exported");
+  const hdr = (value) => ({ get: (name) => (String(name).toLowerCase() === "retry-after" ? value : null) });
+  const now = Date.parse("Wed, 21 Oct 2015 07:28:00 GMT");
+
+  // delay-seconds, the only form Groq sends (429 only)
+  assert.equal(parse(hdr("7"), now), 7000);
+  assert.equal(parse(hdr("7.5"), now), 7500, "a fractional second count is read");
+  assert.equal(parse(hdr(" 12 "), now), 12000, "surrounding whitespace is ignored");
+  assert.equal(parse(hdr("99999999999"), now), 99999999999000, "no cap here: how much to honour is the caller's call");
+  // HTTP-date, against an injected clock
+  assert.equal(parse(hdr("Wed, 21 Oct 2015 07:28:30 GMT"), now), 30000);
+  assert.equal(parse(hdr("Wed, 21 Oct 2015 07:28:00 GMT"), now), null, "a date that is now is no wait");
+  assert.equal(parse(hdr("Wed, 21 Oct 2015 07:27:00 GMT"), now), null, "a date in the past is no wait");
+  // Anything else is no hint at all (null) - never a guess. V8's Date.parse
+  // reads "hello 1" as the year 2001, which is why the date form is matched
+  // against the one IMF-fixdate shape before it is parsed.
+  for (const bad of ["0", "0.0", "-3", "+7", "", "   ", "abc", "7.66s", "7s", "1e3", "0x10", "7, 8", "hello 1", "Oct 2015", "Wed, 21 Oct 2015 07:28:30 UTC", "Wed, 21 Oct 2015 25:61:61 GMT x", "9".repeat(400), "application/json"]) {
+    assert.equal(parse(hdr(bad), now), null, `unusable Retry-After ${JSON.stringify(bad)}`);
+  }
+  // Not a Headers object at all: existing tests stub `headers` as
+  // { get: () => "application/json" } for every name.
+  for (const headers of [undefined, null, {}, { get: () => { throw new Error("boom"); } }, { get: () => "application/json" }, { get: () => 7 }]) {
+    assert.equal(parse(headers, now), null, "no usable headers object");
+  }
+  // A real Headers instance (what fetch returns) works too.
+  assert.equal(parse(new Headers({ "Retry-After": "3" }), now), 3000, "real Headers, any header-name case");
+  assert.equal(parse(new Headers({ "X-Other": "3" }), now), null);
+
+  // Every provider's pre-stream refusal carries it, on top of the status tag.
+  const originalFetch = globalThis.fetch;
+  const originalChrome = globalThis.chrome;
+  globalThis.chrome = {
+    runtime: { getURL: () => "chrome-extension://test/" },
+    storage: { local: { get: async () => ({ apiKey: "sk_test", groqApiKey: "gsk_test", openrouterApiKey: "sk-or-test" }) } },
+  };
+  const refuse = (status, retryAfter, body = '{"error":{"message":"slow down"}}') => async () => ({
+    ok: false,
+    status,
+    headers: { get: (name) => (String(name).toLowerCase() === "retry-after" ? retryAfter : null) },
+    text: async () => body,
+  });
+  const failure = (run) => run().then(() => null, (err) => err);
+  const runners = {
+    DeepSeek: () => streamDeepSeek(findKnownModel("deepseek-flash"), "q", null, [], [], makeCtx()),
+    // gpt-oss declares an output cap: its plain 429 takes the pre-read path
+    Groq: () => streamGroq(findKnownModel("groq-gpt-oss-120b"), "q", null, [], [], makeCtx()),
+    OpenRouter: () => streamOpenRouter(findKnownModel("openrouter-free-auto"), "q", null, [], [], makeCtx()),
+  };
+  try {
+    for (const [name, run] of Object.entries(runners)) {
+      globalThis.fetch = refuse(429, "7");
+      let err = await failure(run);
+      assert.equal(err?.httpStatus, "429", `${name}: status tag stays`);
+      assert.equal(err?.retryAfterMs, 7000, `${name}: Retry-After 7 s on a 429`);
+      assert.match(err.message, /HTTP 429 slow down/, `${name}: the message is unchanged`);
+
+      globalThis.fetch = refuse(503, "5");
+      err = await failure(run);
+      assert.equal(err?.httpStatus, "503", `${name}: status tag stays`);
+      assert.equal(err?.retryAfterMs, 5000, `${name}: Retry-After on a 5xx is read too`);
+
+      for (const none of [null, "", "soon", "0"]) {
+        globalThis.fetch = refuse(429, none);
+        err = await failure(run);
+        assert.equal(err?.httpStatus, "429", `${name}: status tag stays`);
+        assert.ok(!("retryAfterMs" in err), `${name}: Retry-After ${JSON.stringify(none)} adds no retryAfterMs`);
+      }
+    }
+
+    // Groq's two other refusal sites: a model with no declared cap (qwen) and a
+    // non-429 status skip the pre-read path.
+    globalThis.fetch = refuse(429, "11");
+    let err = await failure(() => streamGroq(findKnownModel("groq-qwen3.8-27b"), "q", null, [], [], makeCtx()));
+    assert.equal(err?.retryAfterMs, 11000, "Groq, capless model");
+    globalThis.fetch = refuse(502, "4");
+    err = await failure(runners.Groq);
+    assert.equal(err?.httpStatus, "502");
+    assert.equal(err?.retryAfterMs, 4000, "Groq, non-429 status");
+
+    // After the OTPM fallback the error describes the SECOND response, so it
+    // is that response's Retry-After that counts, not the first one's.
+    const otpm = '{"error":{"message":"Request too large for model `openai/gpt-oss-120b` in organization `o` service tier `on_demand` on output tokens per minute (OTPM): Limit 30000, Requested 65536."}}';
+    let call = 0;
+    globalThis.fetch = async () => (++call === 1 ? refuse(429, "2", otpm)() : refuse(429, "9")());
+    err = await failure(runners.Groq);
+    assert.equal(call, 2, "the OTPM fallback still retries once, uncapped");
+    assert.equal(err?.retryAfterMs, 9000, "Retry-After of the last response");
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalChrome === undefined) delete globalThis.chrome; else globalThis.chrome = originalChrome;
+  }
+}
+
+console.log("OK: openai-compatible — SSE reassembly, in-stream error release, empty-stream guard, stream-cut detection, stream timeout, JSON error body, content-part arrays, error mapping, Groq output-cap passthrough, retired-model error mapping, failure classification, OTPM cap fallback, Retry-After parsing and propagation.");
 process.exit(0);

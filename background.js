@@ -341,7 +341,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 // especially) answer a later batch with HTTP 429 or a transient 5xx, which used
 // to end the whole translation at that batch. Such a batch is retried up to
 // BATCH_MAX_RETRIES times with exponential backoff (3 s, then 6 s) before the
-// translation is stopped there.
+// translation is stopped there. When the provider says how long to wait
+// (Retry-After, carried by the error as `retryAfterMs`) and that is longer
+// than the backoff, the retry waits that long instead - up to
+// BATCH_RETRY_MAX_WAIT_MS. Groq's free tier limits per minute, and 3 s + 6 s
+// is shorter than the pause it asks for, so every retry used to be refused
+// again and the translation stopped halfway.
 //
 // Only a refusal that arrives before the reply starts is retried: the
 // `!resp.ok` throws in providers/openai-compatible.js happen before readSse()
@@ -356,10 +361,31 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 // failures are not retried" invariant only by message wording.
 const BATCH_MAX_RETRIES = 2;
 const BATCH_RETRY_BASE_MS = 3000;
+// A Retry-After longer than this is not waited out: a translation that sits
+// still for minutes looks frozen, and a longer hint (a daily quota, an outage)
+// is not going to clear within the two retries anyway. The plain backoff
+// applies then, exactly as without a hint. Same cap the OpenAI and Anthropic
+// Python SDKs use for the header (they ignore a longer one the same way).
+const BATCH_RETRY_MAX_WAIT_MS = 60 * 1000;
+// A pause the provider asked for is announced in the panel from this length
+// on, so the stalled stream does not look like a hang. Shorter pauses end
+// before anyone wonders.
+const BATCH_RETRY_NOTICE_MIN_MS = 5000;
 
 function retryableHttpStatus(err) {
   const status = String(err?.httpStatus || "");
   return /^(?:429|5\d\d)$/.test(status) ? status : null;
+}
+
+// How long to wait before the retry that follows failed attempt `attempt`
+// (0-based), and whether that wait is the provider's own request. The hint
+// only ever lengthens the wait: a Retry-After shorter than the backoff would
+// make a retry fire sooner than before, into a provider that is still busy.
+function batchRetryDelay(err, attempt) {
+  const backoff = BATCH_RETRY_BASE_MS * 2 ** attempt;
+  const asked = Number(err?.retryAfterMs);
+  const honoured = Number.isFinite(asked) && asked > backoff && asked <= BATCH_RETRY_MAX_WAIT_MS;
+  return { ms: honoured ? asked : backoff, honoured };
 }
 
 // setTimeout that ends with an AbortError as soon as the request is aborted
@@ -383,13 +409,18 @@ function abortableDelay(ms, signal) {
   });
 }
 
-async function runBatchWithRetry(run, signal) {
+// `onWait({ status, ms })` is called before a wait the provider asked for (see
+// batchRetryDelay); plain backoff waits do not call it.
+async function runBatchWithRetry(run, signal, onWait = null) {
   for (let attempt = 0; ; attempt++) {
     try {
       return await run();
     } catch (err) {
-      if (!retryableHttpStatus(err) || attempt >= BATCH_MAX_RETRIES) throw err;
-      await abortableDelay(BATCH_RETRY_BASE_MS * 2 ** attempt, signal);
+      const status = retryableHttpStatus(err);
+      if (!status || attempt >= BATCH_MAX_RETRIES) throw err;
+      const wait = batchRetryDelay(err, attempt);
+      if (wait.honoured) onWait?.({ status, ms: wait.ms });
+      await abortableDelay(wait.ms, signal);
     }
   }
 }
@@ -738,6 +769,14 @@ chrome.runtime.onConnect.addListener((port) => {
       } else if (ctx.lineTranslator && translationBatches.length > 1) {
         // Long text: several moderate requests, so no single reply can run into
         // the model's output limit. Each batch carries its global line numbers.
+        // One pause notice per request is enough: it already says that the
+        // translation resumes by itself, and every later pause works the same.
+        let rateLimitNoticeSent = false;
+        const announceWait = ({ status, ms }) => {
+          if (rateLimitNoticeSent || ms < BATCH_RETRY_NOTICE_MIN_MS) return;
+          rateLimitNoticeSent = true;
+          safePost({ type: "NOTICE", text: t(lang, "bg_notice_translateRateLimitedWaiting_template", { status, seconds: String(Math.ceil(ms / 1000)) }), requestId });
+        };
         for (const batch of translationBatches) {
           try {
             await runBatchWithRetry(
@@ -745,6 +784,7 @@ chrome.runtime.onConnect.addListener((port) => {
                 ? runProvider(`${question}\n\n${batch}`, requestPageContextFinal)
                 : runProvider(effectiveQuestion, { ...requestPageContext, text: batch })),
               abortController.signal,
+              announceWait,
             );
           } catch (err) {
             // Still refused after the retries (rate limit / server error). If

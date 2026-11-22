@@ -74,10 +74,48 @@ export async function readBoundedText(resp, maxChars = 4000) {
 // text (openAICompatibleStreamError passes provider text through verbatim),
 // and retrying that would feed the failed attempt's leftover translator state
 // into the retry (round-17 review #1).
-function preStreamHttpError(message, status) {
+//
+// When the provider also said how long to wait (Retry-After, see
+// parseRetryAfterMs), the error carries it in `retryAfterMs` so the batch
+// retry can sit out what was asked instead of a fixed 3 s / 6 s.
+function preStreamHttpError(message, status, headers = null) {
   const err = new Error(message);
   err.httpStatus = String(status);
+  const wait = parseRetryAfterMs(headers);
+  if (wait !== null) err.retryAfterMs = wait;
   return err;
+}
+
+// The Retry-After header of a refused request (RFC 9110 section 10.2.3): a
+// whole number of seconds, or an HTTP-date. Returns the wait in milliseconds,
+// or null when there is no usable hint (absent, zero, in the past, malformed).
+// Groq sends it in seconds on HTTP 429 only. Its x-ratelimit-reset-requests
+// header is the DAILY request quota (can be hours away), so it is deliberately
+// not read: it would turn a one-minute pause into a stalled translation.
+//
+// The value decides how long a translation sleeps, so only a plain number of
+// seconds and the current HTTP-date shape are accepted. A loose Date.parse() is
+// not enough: V8 reads junk such as "hello 1" as the year 2001, so the date
+// form must first match the one IMF-fixdate shape ("Wed, 21 Oct 2015 07:28:00
+// GMT"). The two obsolete date shapes are not read: nobody sends them in this
+// header, and ignoring one only means the plain backoff applies. Whatever the
+// number is, deciding how much of it to honour is the caller's job
+// (background.js).
+const IMF_FIXDATE_RE = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT$/;
+
+export function parseRetryAfterMs(headers, now = Date.now()) {
+  let raw;
+  try {
+    raw = headers?.get?.("retry-after");
+  } catch {
+    return null;
+  }
+  if (typeof raw !== "string") return null;
+  const value = raw.trim();
+  let ms = NaN;
+  if (/^\d+(?:\.\d+)?$/.test(value)) ms = Number(value) * 1000;
+  else if (IMF_FIXDATE_RE.test(value)) ms = Date.parse(value) - now;
+  return Number.isFinite(ms) && ms > 0 ? Math.ceil(ms) : null;
 }
 
 async function providerHttpError(resp, lang, preReadText = null) {
@@ -222,7 +260,7 @@ async function streamDeepSeek(model, question, pageContext, history, images, ctx
       ...(model.reasoningEffort ? { reasoning_effort: model.reasoningEffort } : {}),
     }),
   }, ctx);
-  if (!resp.ok) throw preStreamHttpError(await providerHttpError(resp, ctx.lang), resp.status);
+  if (!resp.ok) throw preStreamHttpError(await providerHttpError(resp, ctx.lang), resp.status, resp.headers);
 
   await readSse(resp, extractOpenAIDelta, ctx, openAICompatibleStreamError);
 }
@@ -273,10 +311,10 @@ async function streamGroq(model, question, pageContext, history, images, ctx) {
     } else {
       // A plain rate-limit 429: no retry. The body was already consumed for
       // the check, so hand it to the error builder instead of re-reading.
-      throw preStreamHttpError(await providerHttpError(resp, ctx.lang, preRead), resp.status);
+      throw preStreamHttpError(await providerHttpError(resp, ctx.lang, preRead), resp.status, resp.headers);
     }
   }
-  if (!resp.ok) throw preStreamHttpError(await providerHttpError(resp, ctx.lang), resp.status);
+  if (!resp.ok) throw preStreamHttpError(await providerHttpError(resp, ctx.lang), resp.status, resp.headers);
 
   await readSse(resp, extractOpenAIDelta, ctx, openAICompatibleStreamError);
 }
@@ -307,7 +345,7 @@ async function streamOpenRouter(model, question, pageContext, history, images, c
       stream: true,
     }),
   }, ctx);
-  if (!resp.ok) throw preStreamHttpError(await providerHttpError(resp, ctx.lang), resp.status);
+  if (!resp.ok) throw preStreamHttpError(await providerHttpError(resp, ctx.lang), resp.status, resp.headers);
 
   await readSse(resp, extractOpenAIDelta, ctx, openAICompatibleStreamError);
 }
