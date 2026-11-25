@@ -13,6 +13,7 @@
     --muted: #8b91a3;
     --accent: #3b6ff5;
     --button-bg: #2a2f3d;
+    --button-hover: #343a4b;
   }
   html[data-theme="light"] {
     --bg: #f5f7fb;
@@ -22,6 +23,7 @@
     --muted: #687083;
     --accent: #315fd6;
     --button-bg: #eef1f7;
+    --button-hover: #dfe5f0;
   }
   body { font-family: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
          background: var(--bg); color: var(--text); display: flex; justify-content: center; padding-top: 60px; margin: 0; }
@@ -45,8 +47,8 @@
            padding: 8px 18px; font-weight: 600; cursor: pointer; }
   .actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
   #msg { font-size: 12px; color: #4ade80; }
-  #backupHistory, #restoreHistory, #exportSettings, #importSettings { background: var(--button-bg); }
-  #backupHistory:hover, #restoreHistory:hover, #exportSettings:hover, #importSettings:hover { background: #343a4b; }
+  #backupHistory, #restoreHistory, #exportSettings, #importSettings { background: var(--button-bg); color: var(--text); border: 1px solid var(--border); }
+  #backupHistory:hover:not(:disabled), #restoreHistory:hover:not(:disabled), #exportSettings:hover:not(:disabled), #importSettings:hover:not(:disabled) { background: var(--button-hover); border-color: var(--accent); }
   #deleteHistory { background: #b83a3a; }
   #deleteHistory:hover { background: #d14a4a; }
   #backupHistory:disabled, #restoreHistory:disabled, #deleteHistory:disabled, #exportSettings:disabled, #importSettings:disabled { opacity: 0.6; cursor: default; }
@@ -154,11 +156,11 @@
   .modal-backdrop.show { display: flex; }
   .confirm-modal { width: 340px; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 20px; box-shadow: 0 18px 60px rgba(0,0,0,.45); }
   .confirm-modal h3 { margin: 0 0 8px; font-size: 15px; }
-  .confirm-modal p { margin: 0; color: #aeb4c2; font-size: 12px; line-height: 1.5; }
+  .confirm-modal p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
   .confirm-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
   .confirm-actions button { margin-top: 0; }
-  #confirmNo { background: var(--button-bg); }
-  #confirmNo:hover { background: #343a4b; }
+  #confirmNo { background: var(--button-bg); color: var(--text); border: 1px solid var(--border); }
+  #confirmNo:hover { background: var(--button-hover); border-color: var(--accent); }
 </style>
 </head>
 <body>

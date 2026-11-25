@@ -67,6 +67,30 @@ export function createMessage(fields, list = [], now = Date.now()) {
   return { id: newMessageId(), createdAt: Math.max(now, floor), ...fields };
 }
 
+// Removes a cancelled/abandoned message from a specific conversation in `list`.
+// Dropping the last message of a conversation drops that conversation entry as
+// well (matching mergeConversationLists, which discards message-less entries).
+export function removeMessageFromConversation(list, conversationId, messageId) {
+  if (!Array.isArray(list) || !conversationId || !messageId) return list;
+  let changed = false;
+  const out = [];
+  for (const convo of list) {
+    if (!convo || convo.id !== conversationId) {
+      out.push(convo);
+      continue;
+    }
+    const messages = Array.isArray(convo.messages) ? convo.messages : [];
+    const kept = messages.filter((m) => m?.id !== messageId);
+    if (kept.length === messages.length) {
+      out.push(convo);
+      continue;
+    }
+    changed = true;
+    if (kept.length) out.push({ ...convo, messages: kept });
+  }
+  return changed ? out : list;
+}
+
 // cyrb53, a public-domain 53-bit string hash. Two different seeds give about
 // 106 bits together, so two different old messages sharing an id is not a
 // realistic risk. Synchronous on purpose (SubtleCrypto is async) so migration

@@ -191,6 +191,110 @@ await test("replay that is incomplete too keeps the first attempt", async () => 
   assert.equal(r.notices.length, 1);
 });
 
+await test("replay whose stream hits idle timeout keeps the first attempt instead of misclassifying timeout as user STOP", async () => {
+  const realSetTimeout = globalThis.setTimeout;
+  const realFetch = globalThis.fetch;
+  // Shrink readSse's 90s idle watchdog timer to 30ms for this test.
+  globalThis.setTimeout = (fn, ms, ...args) => realSetTimeout(fn, ms === 90 * 1000 ? 30 : ms, ...args);
+  try {
+    let call = 0;
+    const posted = [];
+    let onMessage = null;
+    globalThis.fetch = async () => {
+      if (call++ === 0) return sseResponse(INCOMPLETE_REPLY);
+      // Stalled second attempt (replay): stays open until readSse's idle watchdog cancels it.
+      const stream = new ReadableStream({ start() {} });
+      return new Response(stream, { status: 200, headers: { "content-type": "text/event-stream" } });
+    };
+    const port = {
+      name: "ai-chat",
+      sender: { id: "testid", url: "chrome-extension://testid/sidepanel/sidepanel.html" },
+      postMessage: (m) => posted.push(m),
+      disconnect() {},
+      onMessage: { addListener: (fn) => { onMessage = fn; } },
+      onDisconnect: noopEvent,
+    };
+    listeners.connect(port);
+    await onMessage({
+      type: "ASK",
+      payload: {
+        requestId: "r-timeout-replay",
+        question: "Translate to French",
+        pageContext: null,
+        includePageContext: false,
+        history: [],
+        modelId: "deepseek-flash",
+        translateMode: true,
+        translateSource: SOURCE,
+        noWebResearch: true,
+      },
+    });
+    let reply = "";
+    for (const m of posted) {
+      if (m.type === "CHUNK") reply += m.delta;
+      else if (m.type === "RESET_REPLY") reply = "";
+    }
+    assert.equal(call, 2, "incomplete first attempt triggered replay");
+    assert.equal(posted.some((m) => m.type === "DONE"), true, "timed-out replay must still finish with DONE");
+    assert.equal(posted.some((m) => m.type === "ERROR"), false, "timed-out replay must not surface an ERROR");
+    assert.equal(reply, ["Hello world.", "Deuxieme ligne ici.", "", "```js", "let a = 1;", "```", "---"].join("\n"));
+    assert.equal(posted.filter((m) => m.type === "NOTICE").length, 1, "missing-lines notice from first attempt is kept");
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+    globalThis.fetch = realFetch;
+  }
+});
+
+await test("complete replay after a finish_reason=length first attempt clears the stale truncatedByLength notice", async () => {
+  const realFetch = globalThis.fetch;
+  try {
+    let call = 0;
+    const posted = [];
+    let onMessage = null;
+    globalThis.fetch = async () => {
+      if (call++ === 0) {
+        const frames = [
+          `data: ${JSON.stringify({ choices: [{ delta: { content: INCOMPLETE_REPLY }, finish_reason: "length" }] })}\n\n`,
+          "data: [DONE]\n\n",
+        ];
+        return new Response(
+          new ReadableStream({ start(c) { for (const f of frames) c.enqueue(enc.encode(f)); c.close(); } }),
+          { status: 200, headers: { "content-type": "text/event-stream" } },
+        );
+      }
+      return sseResponse(COMPLETE_REPLY);
+    };
+    const port = {
+      name: "ai-chat",
+      sender: { id: "testid", url: "chrome-extension://testid/sidepanel/sidepanel.html" },
+      postMessage: (m) => posted.push(m),
+      disconnect() {},
+      onMessage: { addListener: (fn) => { onMessage = fn; } },
+      onDisconnect: noopEvent,
+    };
+    listeners.connect(port);
+    await onMessage({
+      type: "ASK",
+      payload: {
+        requestId: "r-length-replay",
+        question: "Translate to French",
+        pageContext: null,
+        includePageContext: false,
+        history: [],
+        modelId: "deepseek-flash",
+        translateMode: true,
+        translateSource: SOURCE,
+        noWebResearch: true,
+      },
+    });
+    assert.equal(call, 2);
+    assert.equal(posted.some((m) => m.type === "DONE"), true);
+    assert.equal(posted.filter((m) => m.type === "NOTICE").length, 0, "a clean replay must not inherit finish_reason=length notice from attempt 1");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
 // A correct model hands names, acronyms and commands back unchanged. That is a
 // COMPLETE translation: such an echo used to count as a missing line, which
 // replayed the whole request (the echo was judged missing again) and then

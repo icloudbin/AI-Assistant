@@ -25,7 +25,7 @@ import { getStoredLanguage, applyStaticTranslations, t, LANGUAGE_STORAGE_KEY, no
 import { saveSettingsBackup, restoreSettingsFromBackupOnce } from "../settings-storage.js";
 // Pure save/merge helpers for the saved-conversation list (DOM-free, tested
 // in scripts/test-conversation-store.mjs).
-import { mergeConversationLists, sortedByNewest, resolveContextEpoch, withHistoryLock, withNamedLock, CONTEXT_ACTION_LOCK, createMessage, withMessageIds, migrateConversationIds } from "../conversation-store.js";
+import { mergeConversationLists, sortedByNewest, resolveContextEpoch, withHistoryLock, withNamedLock, CONTEXT_ACTION_LOCK, createMessage, removeMessageFromConversation, withMessageIds, migrateConversationIds } from "../conversation-store.js";
 import { markdownToHtml } from "./rendering/markdown.js";
 import { makeTopicTitle, translationTopicTitle, toStoredMessage, compressForQuota, limitStoredConversationMessages, limitStoredHistoryBytes } from "./history-manager.js";
 import { normalizeHistoryGeneration, isHistoryGenerationCurrent } from "../history-generation.js";
@@ -3381,20 +3381,30 @@ async function handleSubmit(e, forcedQuestion = null, forcedIncludePageContext =
   // ERROR / STOP), so an error after that must not unlock a live request.
   let posted = false;
   let userBubble = null;
-  let userTurnPushed = false;
+  let pushedMessage = null;
+  let pushedConversationId = null;
   const rollbackSubmit = () => {
-    if (userTurnPushed) {
-      const removed = history.pop();
-      // The question was already saved; the merge on save is a union, so say that
-      // it was taken back (see discardedMessageIds).
-      if (removed?.id) discardedMessageIds.add(removed.id);
-      userTurnPushed = false;
+    const targetConversationId = pushedConversationId;
+    if (pushedMessage) {
+      // The question may already have been saved; the merge on save is a union,
+      // so record its id as discarded (see discardedMessageIds).
+      if (pushedMessage.id) discardedMessageIds.add(pushedMessage.id);
+      if (currentConversationId === targetConversationId) {
+        const idx = history.findIndex((m) => m === pushedMessage || (pushedMessage.id && m?.id === pushedMessage.id));
+        if (idx >= 0) history.splice(idx, 1);
+      }
+      if (targetConversationId) {
+        conversations = removeMessageFromConversation(conversations, targetConversationId, pushedMessage.id);
+        renderHistorySelect();
+      }
+      pushedMessage = null;
     }
     if (userBubble) {
       userBubble.remove();
       userBubble = null;
     }
-    if (!history.length) {
+    if (currentConversationId === targetConversationId && !history.length) {
+      currentConversationId = null;
       emptyState.hidden = false;
     }
     saveConversations().catch(notifyHistorySaveFailure);
@@ -3439,11 +3449,12 @@ async function handleSubmit(e, forcedQuestion = null, forcedIncludePageContext =
     userBubble = addBubble("user", displayContent);
     // `content` is only what the user typed; the files ride along as structured data.
     const baseQuestionForApi = questionForRequest || "Please analyze the attached files.";
-    history.push(createMessage({ role: "user", content: baseQuestionForApi, ...(attachmentList.length ? { attachments: attachmentList } : {}), displayContent, modelLabel: "" }, history));
-    userTurnPushed = true;
+    pushedMessage = createMessage({ role: "user", content: baseQuestionForApi, ...(attachmentList.length ? { attachments: attachmentList } : {}), displayContent, modelLabel: "" }, history);
+    history.push(pushedMessage);
     if (!currentConversationId) {
       currentConversationId = createConversation().id;
     }
+    pushedConversationId = currentConversationId;
     let convo = currentConversation();
     if (!convo) {
       convo = { id: currentConversationId, title: "", messages: [], updatedAt: Date.now() };

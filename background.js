@@ -752,13 +752,35 @@ chrome.runtime.onConnect.addListener((port) => {
         });
         if (research) effectiveQuestion = research.prompt;
       }
-      const runProvider = async (q, pc) => {
-        if (model.provider === "deepseek") {
-          await streamDeepSeek(model, q, pc, requestHistory, normalizedImages, ctx);
-        } else if (model.provider === "openrouter") {
-          await streamOpenRouter(model, q, pc, requestHistory, normalizedImages, ctx);
-        } else if (model.provider === "groq") {
-          await streamGroq(model, q, pc, requestHistory, normalizedImages, ctx);
+      const runProvider = async (q, pc, callCtx = ctx) => {
+        // Isolate each provider call with its own AbortController linked to the
+        // request-level abortController. If readSse() times out and calls
+        // callCtx.abort(), only this attempt is aborted — abortController.signal
+        // stays un-aborted so the single-batch replay catch does not mistake a
+        // timeout for a user-initiated STOP.
+        const attemptController = new AbortController();
+        const onParentAbort = () => attemptController.abort(abortController.signal.reason);
+        if (abortController.signal.aborted) {
+          onParentAbort();
+        } else {
+          abortController.signal.addEventListener("abort", onParentAbort, { once: true });
+        }
+        const attemptCtx = {
+          ...callCtx,
+          signal: attemptController.signal,
+          abort: () => attemptController.abort(),
+        };
+        try {
+          if (model.provider === "deepseek") {
+            await streamDeepSeek(model, q, pc, requestHistory, normalizedImages, attemptCtx);
+          } else if (model.provider === "openrouter") {
+            await streamOpenRouter(model, q, pc, requestHistory, normalizedImages, attemptCtx);
+          } else if (model.provider === "groq") {
+            await streamGroq(model, q, pc, requestHistory, normalizedImages, attemptCtx);
+          }
+        } finally {
+          abortController.signal.removeEventListener("abort", onParentAbort);
+          if (attemptCtx.truncatedByLength) callCtx.truncatedByLength = true;
         }
       };
       let translationStoppedAt = null;
@@ -815,19 +837,23 @@ chrome.runtime.onConnect.addListener((port) => {
         ctx.lineTranslator.endBatch();
         if (ctx.lineTranslator.missing > 0 && !abortController.signal.aborted) {
           const firstAttempt = ctx.lineTranslator;
+          const firstTruncated = ctx.truncatedByLength === true;
+          ctx.truncatedByLength = false;
           let replayText = "";
+          let replayCompleted = false;
           const replay = new LineTranslator(translationPrepared, (delta) => { replayText += delta; }, lineTranslatorOptions);
           ctx.lineTranslator = replay;
           try {
             await runProvider(effectiveQuestion, requestPageContextFinal);
             replay.endBatch();
+            replayCompleted = true;
           } catch (err) {
             // The first attempt was fully delivered; a failed replay (rate
-            // limit, stream cut) must not discard it. A deliberate STOP is
-            // still an abort and must propagate.
+            // limit, stream cut, stream timeout) must not discard it. A
+            // deliberate STOP is still an abort and must propagate.
             if (abortController.signal.aborted) throw err;
           }
-          if (!replay.missing && replayText) {
+          if (replayCompleted && !replay.missing && replayText) {
             // Complete replay: it becomes THE reply; the first attempt is
             // abandoned without emitting anything more.
             //
@@ -845,6 +871,7 @@ chrome.runtime.onConnect.addListener((port) => {
             ctx.sendChunk(replayText);
           } else {
             ctx.lineTranslator = firstAttempt;
+            ctx.truncatedByLength = firstTruncated;
           }
         }
       } else {

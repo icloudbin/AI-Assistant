@@ -22,7 +22,7 @@ const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
 
 const cs = await import("../conversation-store.js");
 const hm = await import("../sidepanel/history-manager.js");
-const { mergeConversationLists, mergeMessageLists, withMessageIds, migrateConversationIds, createMessage, newMessageId, isValidMessageId } = cs;
+const { mergeConversationLists, mergeMessageLists, withMessageIds, migrateConversationIds, createMessage, removeMessageFromConversation, newMessageId, isValidMessageId } = cs;
 
 const results = [];
 async function test(name, fn) {
@@ -271,12 +271,30 @@ await test("migrateConversationIds: ids are added to every message of every conv
   assert.equal(migrateConversationIds(undefined), undefined);
 });
 
+await test("removeMessageFromConversation: removes only the targeted message and drops empty conversations", () => {
+  const c1 = convo([U("u1", "q1", 10), A("a1", "r1", 11), U("u2", "q2", 12)], 12, "c1");
+  const c2 = convo([U("u3", "q3", 20)], 20, "c2");
+  const list = [c1, c2];
+
+  const afterRemoveFromC1 = removeMessageFromConversation(list, "c1", "u2");
+  assert.equal(afterRemoveFromC1.length, 2);
+  assert.equal(texts(afterRemoveFromC1[0].messages), "q1 r1");
+  assert.equal(afterRemoveFromC1[1], c2, "untouched conversations keep their reference");
+
+  const afterRemoveLastFromC2 = removeMessageFromConversation(afterRemoveFromC1, "c2", "u3");
+  assert.equal(afterRemoveLastFromC2.length, 1, "a conversation whose only message was rolled back is dropped");
+  assert.equal(afterRemoveLastFromC2[0].id, "c1");
+
+  assert.equal(removeMessageFromConversation(list, "c1", "missing"), list, "no-op returns the original list");
+  assert.equal(removeMessageFromConversation(list, "missing-convo", "u1"), list);
+});
+
 // ---------------------------------------------------------------------------
 await test("source: every message the panel creates goes through createMessage; the quotaCondensed mechanism is gone", () => {
   const panel = read("sidepanel/sidepanel.js");
   const code = (src) => src.replace(/\/\/.*$/gm, "");
   assert.ok(!/history\.push\(\{/.test(code(panel)), "sidepanel.js pushes a message without createMessage()");
-  assert.equal((code(panel).match(/history\.push\(createMessage\(/g) || []).length, 5, "user turn + DONE + ERROR + worker-recycle recovery + the Stop button (stopGeneration)");
+  assert.equal((code(panel).match(/\bcreateMessage\(\{/g) || []).length, 5, "user turn + DONE + ERROR + worker-recycle recovery + the Stop button (stopGeneration)");
   for (const f of ["sidepanel/sidepanel.js", "sidepanel/history-manager.js", "conversation-store.js", "options/options.js"]) {
     assert.ok(!/rememberQuotaCondensed|\.quotaCondensed|quotaCondensed\s*[:=]/.test(code(read(f))), `${f} still uses the quotaCondensed mechanism`);
   }
