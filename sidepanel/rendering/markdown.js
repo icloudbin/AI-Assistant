@@ -55,8 +55,13 @@ function decodeUrlEntities(s) {
 // literal host). With `[` free, "![a](" followed by a long "[" run made the
 // URL part consume to the end and backtrack one character at a time - O(n²).
 const MD_LINK_URL = String.raw`((?:[^()\[\s]|\([^()\[\s]*\)|\[[^\]\[\s]*\])+|[^)\[\s]+)`;
-const MD_IMAGE_RE = new RegExp(String.raw`!\[([^\]\[]*)\]\(` + MD_LINK_URL + String.raw`(?:\s+(?:"[^"]*"|&quot;[^"]*&quot;))?\)`, "g");
-const MD_LINK_RE = new RegExp(String.raw`\[([^\]\[]+)\]\(` + MD_LINK_URL + String.raw`(?:\s+(?:"[^"]*"|&quot;[^"]*&quot;))?\)`, "g");
+// Titles in inlineMarkdownToHtml() arrive already HTML-escaped (`"` -> `&quot;`).
+// Do not match `&quot;` with `[^"]*`: `&quot;` contains no literal `"`, so a
+// greedy `[^"]*` spans across `) ... (` to the last titled link/image on the
+// line and swallows everything between them.
+const MD_LINK_TITLE = String.raw`(?:\s+(?:"[^"\n]*"|&quot;(?:[^&\n]|&(?!quot;))*&quot;))?`;
+const MD_IMAGE_RE = new RegExp(String.raw`!\[([^\]\[]*)\]\(` + MD_LINK_URL + MD_LINK_TITLE + String.raw`\)`, "g");
+const MD_LINK_RE = new RegExp(String.raw`\[([^\]\[]+)\]\(` + MD_LINK_URL + MD_LINK_TITLE + String.raw`\)`, "g");
 
 function inlineMarkdownToHtml(text) {
   // Code spans and the generated tags below are swapped for placeholders while

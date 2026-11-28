@@ -139,5 +139,28 @@ assert.ok(anchored.includes("alpha nested entry") && anchored.includes("plain si
   assert.ok(huge.includes("<td>x</td>"), "extra cells beyond the header kept");
 }
 
+{
+  // Multiple titled links or images on the same line: `&quot;[^"]*&quot;`
+  // used to span from the first link's title to the last link's title,
+  // swallowing the prose and links in between.
+  const twoLinks = markdownToHtml('[a](https://a.example "t1") middle [b](https://b.example "t2")');
+  assert.ok(
+    twoLinks.includes('<a href="https://a.example/"') &&
+    twoLinks.includes(" middle ") &&
+    twoLinks.includes('<a href="https://b.example/"'),
+    "multiple titled links on one line keep middle text and both anchors: " + twoLinks
+  );
+  const twoImgs = markdownToHtml('![i1](https://a.example/1.png "p1") and ![i2](https://b.example/2.png "p2")');
+  assert.ok(
+    twoImgs.includes('src="https://a.example/1.png"') &&
+    twoImgs.includes(" and ") &&
+    twoImgs.includes('src="https://b.example/2.png"'),
+    "multiple titled images on one line keep middle text and both images: " + twoImgs
+  );
+  // Entities inside a title (e.g. &amp; / &#39;) still match in linear time.
+  const entityTitle = inlineMarkdownToHtml('[AT&T](https://att.example "AT&T\'s & <page>") and [x](https://x.example "ok")');
+  assert.ok(entityTitle.includes('href="https://att.example/"') && entityTitle.includes('href="https://x.example/"') && entityTitle.includes(" and "), entityTitle);
+}
+
 console.log("OK: rendering/markdown.js — escaping order, titled links/images, URL policy, fences, nested/loose lists, tables.");
 process.exit(0);

@@ -627,17 +627,19 @@ export function createRedactionSession() {
   return { byKey: new Map(), byPlaceholder: new Map(), counters: new Map(), reserved: new Map() };
 }
 
+function reserveNumber(session, type, number) {
+  let reserved = session.reserved.get(type);
+  if (!reserved) {
+    reserved = new Set();
+    session.reserved.set(type, reserved);
+  }
+  reserved.add(number);
+}
+
 function reservePlaceholders(text, session) {
   if (!session || typeof text !== "string" || !text.includes("[")) return;
   for (const match of text.matchAll(PLACEHOLDER_RE)) {
-    const type = match[1];
-    const number = Number(match[2]);
-    let reserved = session.reserved.get(type);
-    if (!reserved) {
-      reserved = new Set();
-      session.reserved.set(type, reserved);
-    }
-    reserved.add(number);
+    reserveNumber(session, match[1], Number(match[2]));
   }
 }
 
@@ -877,7 +879,7 @@ export function restoreNamePlaceholders(text, session) {
 // leave through a click.
 // ---------------------------------------------------------------------------
 
-const PLACEHOLDER_KEY_RE = /^\[[A-Z_]+#\d+\]$/;
+const PLACEHOLDER_KEY_RE = /^\[([A-Z_]+)#(\d+)\]$/;
 const MAX_PII_MAP_ENTRIES = 1000;
 const MAX_PII_VALUE_CHARS = 2000;
 
@@ -963,7 +965,7 @@ const STRUCTURAL_KEYS = new Set(["role", "type", "id", "requestId", "modelId", "
 const NON_TEXT_KEYS = new Set(["images", "dataUrl", "imageUrls", "pageScreenshot"]);
 
 function walkText(value, key, visit) {
-  if (NON_TEXT_KEYS.has(key)) return;
+  if (NON_TEXT_KEYS.has(key) || key === "piiMap") return;
   if (typeof value === "string") {
     visit(value);
     return;
@@ -975,6 +977,56 @@ function walkText(value, key, visit) {
   if (value && typeof value === "object") {
     for (const [childKey, childValue] of Object.entries(value)) walkText(childValue, childKey, visit);
   }
+}
+
+// Assistant history turns travel with their placeholders intact plus `piiMap`
+// instead of restoring raw values back into uncued prose (which caused Turn 2
+// regex redaction to miss previously cue-redacted names, CVVs, or secrets).
+// Seed the session from those maps so numbers stay consistent across turns and
+// Turn 2's PII_MAP still knows them, resolve any cross-window collisions, and
+// strip `piiMap` so originals never leave redactOutbound().
+function seedSessionFromHistory(history, session) {
+  if (!Array.isArray(history)) return history;
+  if (session) {
+    for (const h of history) {
+      if (!h || typeof h !== "object" || h.role !== "assistant" || !h.piiMap) continue;
+      const map = sanitizePiiMap(h.piiMap);
+      if (!map) continue;
+      for (const [ph, original] of Object.entries(map)) {
+        const m = PLACEHOLDER_KEY_RE.exec(ph);
+        if (m) reserveNumber(session, m[1], Number(m[2]));
+        reservePlaceholders(original, session);
+      }
+    }
+  }
+  return history.map((h) => {
+    if (!h || typeof h !== "object" || !("piiMap" in h)) return h;
+    const { piiMap: rawMap, ...rest } = h;
+    if (!session || h.role !== "assistant") return rest;
+    const map = sanitizePiiMap(rawMap);
+    if (!map) return rest;
+    const remapped = new Map();
+    for (const [ph, original] of Object.entries(map)) {
+      const m = PLACEHOLDER_KEY_RE.exec(ph);
+      if (!m) continue;
+      const type = m[1];
+      const key = `${type}\u0000${original}`;
+      const existing = session.byKey.get(key);
+      if (existing) {
+        if (existing !== ph) remapped.set(ph, existing);
+      } else if (!session.byPlaceholder.has(ph)) {
+        session.byKey.set(key, ph);
+        session.byPlaceholder.set(ph, original);
+        reserveNumber(session, type, Number(m[2]));
+      } else {
+        remapped.set(ph, placeholderFor(session, type, original));
+      }
+    }
+    if (remapped.size > 0 && typeof rest.content === "string") {
+      rest.content = rest.content.replace(PLACEHOLDER_RE, (full, type, n) => remapped.get(`[${type}#${n}]`) ?? full);
+    }
+    return rest;
+  });
 }
 
 function deepRedact(value, key, session) {
@@ -995,8 +1047,11 @@ export function redactOutbound(payload, session = null) {
   // any field is redacted, so a question and a page/history field cannot each
   // start number assignment at #1.
   if (session) walkText(payload, undefined, (text) => reservePlaceholders(text, session));
+  const prepared = "history" in payload
+    ? { ...payload, history: seedSessionFromHistory(payload.history, session) }
+    : payload;
   const out = {};
-  for (const [key, value] of Object.entries(payload)) {
+  for (const [key, value] of Object.entries(prepared)) {
     out[key] = NON_TEXT_KEYS.has(key) || STRUCTURAL_KEYS.has(key)
       ? value
       : deepRedact(value, key, session);

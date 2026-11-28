@@ -3622,17 +3622,19 @@ async function handleSubmit(e, forcedQuestion = null, forcedIncludePageContext =
     if (epochInfo.changed && epochInfo.previousPage) {
       pageContext = { ...pageContext, previousPage: epochInfo.previousPage };
     }
-    // Earlier replies are kept with placeholders; the worker redacts the whole
-    // history again, so it gets the real values back (it numbers them afresh,
-    // consistently with the user turns).
+    // Earlier assistant replies stay in placeholder form and pass their `piiMap`
+    // to the worker instead of restoring raw values back into uncued prose
+    // (restoring them caused Turn 2 regex redaction to miss cue-detected names,
+    // CVVs, or secrets). The worker seeds its session from `piiMap`, keeps
+    // numbering consistent, and strips `piiMap` before calling the provider.
     const historyForApi = history
       .slice(epochInfo.start, -1)
       .slice(-(MAX_HISTORY_TURNS * 2))
       .map((m) => {
         if (m.role !== "assistant" || !m.piiMap) return m;
-        const { piiMap, ...rest } = m;
+        const { displayContent, piiMap, ...rest } = m;
         const map = sanitizePiiMap(piiMap);
-        return { ...rest, content: restoreWithMap(m.content, map), displayContent: restoreWithMap(m.displayContent ?? m.content, map) };
+        return map ? { ...rest, piiMap: map } : rest;
       });
     if (epochInfo.changed) {
       // Persist the new epoch boundary now, not only on DONE: a failed request

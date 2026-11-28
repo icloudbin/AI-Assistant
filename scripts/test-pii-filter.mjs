@@ -799,4 +799,35 @@ check("without a session plain placeholders are used", R("jane@x.com") === "[EMA
   }
 }
 
+// ---- Multi-turn history: assistant piiMap seeding & collision remapping ----
+{
+  {
+    const s = createRedactionSession();
+    const out = redactOutbound({
+      question: "Repeat my name and code",
+      history: [
+        { role: "user", content: "My name is Alice Johnson and my CVV: 847" },
+        { role: "assistant", content: "Noted for [NAME#1], code [CVV#1] saved.", piiMap: { "[NAME#1]": "Alice Johnson", "[CVV#1]": "847" } },
+      ],
+    }, s);
+    check("multi-turn: uncued assistant placeholders stay redacted and piiMap is stripped", out.history[1].content === "Noted for [NAME#1], code [CVV#1] saved." && !("piiMap" in out.history[1]), JSON.stringify(out.history[1]));
+    check("multi-turn: user turn matches seeded placeholder numbers", out.history[0].content === "My name is [NAME#1] and my CVV: [CVV#1]", out.history[0].content);
+    const map = placeholderMapFromSession(s);
+    check("multi-turn: session keeps seeded mappings for Turn 2 display", map["[NAME#1]"] === "Alice Johnson" && map["[CVV#1]"] === "847", JSON.stringify(map));
+  }
+  {
+    const s = createRedactionSession();
+    const out = redactOutbound({
+      question: "Name: Bob Brown",
+      history: [
+        { role: "assistant", content: "Hi [NAME#1]", piiMap: { "[NAME#1]": "Alice Johnson" } },
+        { role: "assistant", content: "Hi [NAME#1]", piiMap: { "[NAME#1]": "Bob Smith" } },
+      ],
+    }, s);
+    check("multi-turn collision: conflicting [NAME#1] across merged turns is remapped cleanly", out.history[0].content === "Hi [NAME#1]" && out.history[1].content === "Hi [NAME#2]" && out.question === "Name: [NAME#3]", JSON.stringify(out));
+    const map = placeholderMapFromSession(s);
+    check("multi-turn collision: session maps all three distinct names", map["[NAME#1]"] === "Alice Johnson" && map["[NAME#2]"] === "Bob Smith" && map["[NAME#3]"] === "Bob Brown", JSON.stringify(map));
+  }
+}
+
 process.exit(failed ? 1 : 0);

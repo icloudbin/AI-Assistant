@@ -640,6 +640,39 @@ check("custom prompt: PII in it never reaches the provider", cp.sent.length > 0 
 check("custom prompt: the instruction itself is still sent (placeholders in place of values)", cp.sent.some((s) => s.body.includes("Always CC")));
 delete store.customPrompt;
 
+// Multi-turn history with assistant piiMap: uncued values (names, CVV) must
+// never leak in plaintext on Turn 2, and Turn 2's PII_MAP must keep them.
+{
+  const secretName = "Alice Wonderland";
+  const secretCvv = "847";
+  const secretPass = "S3cretPass!99";
+  r = await ask({
+    question: "What did I share earlier?",
+    pageContext: null,
+    includePageContext: false,
+    noWebResearch: true,
+    history: [
+      { role: "user", content: `My name is ${secretName}, CVV: ${secretCvv}, password: ${secretPass}` },
+      {
+        role: "assistant",
+        content: "Recorded [NAME#1] with code [CVV#1] and [SECRET#1].",
+        piiMap: { "[NAME#1]": secretName, "[CVV#1]": secretCvv, "[SECRET#1]": secretPass },
+      },
+    ],
+  });
+  const body = r.sent.map((s) => s.body).join(" ");
+  check(
+    "multi-turn follow-up: uncued name/CVV/secret from earlier reply never leak to provider",
+    r.final.type === "DONE" && !body.includes(secretName) && !body.includes(secretCvv) && !body.includes(secretPass) && !body.includes("piiMap"),
+    body.slice(0, 300)
+  );
+  check(
+    "multi-turn follow-up: PII_MAP preserves earlier placeholders for panel display",
+    r.piiMaps.length === 1 && r.piiMaps[0]["[NAME#1]"] === secretName && r.piiMaps[0]["[CVV#1]"] === secretCvv && r.piiMaps[0]["[SECRET#1]"] === secretPass,
+    JSON.stringify(r.piiMaps)
+  );
+}
+
 // Filter off: the same data must pass through unchanged (proves the test can detect leaks).
 store.piiFilterEnabled = false;
 const off = await ask({ question: "x", pageContext, noWebResearch: true });
