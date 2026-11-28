@@ -113,8 +113,8 @@ export function fetchImagesInPage(urls, perImageTimeoutMs, deadlineMs, maxBytesP
 
 const PAGE_IMAGE_DATA_URL_RE = /^data:image\/(png|jpeg|gif|webp);base64,/i;
 
-function dataUrlBytes(dataUrl) {
-  const encoded = String(dataUrl).split(",", 2)[1] || "";
+export function dataUrlByteLength(dataUrl) {
+  const encoded = String(dataUrl || "").split(",", 2)[1] || "";
   return Math.floor((encoded.length * 3) / 4);
 }
 
@@ -143,7 +143,7 @@ export function collectPageImageResults(requestedUrls, results, opts = {}) {
     if (images.length >= maxCount) break;
     const dataUrl = byUrl.get(url);
     if (!dataUrl) continue;
-    const imageBytes = dataUrlBytes(dataUrl);
+    const imageBytes = dataUrlByteLength(dataUrl);
     if (totalBytes + imageBytes > maxTotalBytes) continue;
     totalBytes += imageBytes;
     images.push({ name: `Web image ${images.length + 1}`, dataUrl });

@@ -15,6 +15,7 @@ import {
   normalizeStoredPageContext,
   repairRestoredDuplicates,
   compressForQuota,
+  writeHistoryWithQuotaEscalation,
   limitStoredConversationMessages,
   MAX_STORED_MESSAGES_PER_CONVERSATION,
   MAX_STORED_CONVERSATION_BYTES,
@@ -418,6 +419,39 @@ assert.equal(JSON.stringify(quotaIn), before, "input not mutated");
   assert.doesNotMatch(settingsImportSource, /custom prompt[\s\S]{0,80}SYSTEM instruction/i);
   assert.doesNotMatch(settingsImportSource, /cutting a system prompt/i);
   assert.match(settingsImportSource, /cutting a user preference/);
+}
+
+// writeHistoryWithQuotaEscalation: condenses on first QuotaExceededError,
+// halves oldest conversations on repeated quota failures, and rethrows
+// non-quota errors immediately without dropping conversations.
+{
+  const items = Array.from({ length: 4 }, (_, i) => ({
+    id: `c-${i}`,
+    updatedAt: 100 - i,
+    messages: [{ id: `m-${i}`, role: "user", content: "q", displayContent: "q-disp" }],
+  }));
+  let calls = 0;
+  const res = await writeHistoryWithQuotaEscalation(items, async (candidate) => {
+    calls++;
+    if (calls === 1) throw Object.assign(new Error("QUOTA_BYTES exceeded"), { name: "QuotaExceededError" });
+    if (calls === 2) throw Object.assign(new Error("QUOTA_BYTES exceeded"), { name: "QuotaExceededError" });
+    assert.equal(candidate.length, 2, "halved on second quota failure");
+  });
+  assert.equal(res.condensed, true, "first quota error condensed");
+  assert.equal(res.dropped, 2, "second quota error dropped oldest 2");
+  assert.equal("displayContent" in res.conversations[0].messages[0], false, "display copy stripped on condense");
+
+  let errCalls = 0;
+  await assert.rejects(
+    () => writeHistoryWithQuotaEscalation(items, async () => {
+      errCalls++;
+      if (errCalls === 1) throw Object.assign(new Error("QUOTA_BYTES"), { name: "QuotaExceededError" });
+      throw new Error("Transient I/O error");
+    }),
+    /Transient I\/O error/,
+    "non-quota error after condense rethrows without halving"
+  );
+  assert.equal(errCalls, 2);
 }
 
 console.log("OK: history-manager.js — titles, structured-attachment projection, quota compression.");

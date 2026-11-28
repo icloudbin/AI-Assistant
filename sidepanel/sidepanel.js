@@ -17,7 +17,7 @@ import {
 import { hostOf, checkReplyImageUrl } from "../url-safety.js";
 // S-05: the rules for "does this request send the page?" (pure, unit-tested) and
 // the modal questions the panel asks.
-import { showNoticeDialog, dismissDialog } from "./dialogs.js";
+import { showNoticeDialog } from "./dialogs.js";
 import { getStoredLanguage, applyStaticTranslations, t, LANGUAGE_STORAGE_KEY, normalizeLanguage } from "../i18n.js";
 // The panel owns two settings whose live writes must reach the IndexedDB
 // recovery mirror: "Read current page" (a storage reset must never silently
@@ -27,7 +27,8 @@ import { saveSettingsBackup, restoreSettingsFromBackupOnce } from "../settings-s
 // in scripts/test-conversation-store.mjs).
 import { mergeConversationLists, sortedByNewest, resolveContextEpoch, withHistoryLock, withNamedLock, CONTEXT_ACTION_LOCK, createMessage, removeMessageFromConversation, withMessageIds, migrateConversationIds } from "../conversation-store.js";
 import { markdownToHtml } from "./rendering/markdown.js";
-import { makeTopicTitle, translationTopicTitle, toStoredMessage, compressForQuota, limitStoredConversationMessages, limitStoredHistoryBytes } from "./history-manager.js";
+import { makeTopicTitle, translationTopicTitle, toStoredMessage, writeHistoryWithQuotaEscalation, limitStoredConversationMessages, limitStoredHistoryBytes } from "./history-manager.js";
+import { readU16LE, readU32LE, findEocdOffset, inflateRawLimited } from "../zip-utils.js";
 import { normalizeHistoryGeneration, isHistoryGenerationCurrent } from "../history-generation.js";
 import { sanitizeAttachmentName, normalizeAttachments, migrateLegacyConversations, isImageDropPayload } from "../attachments.js";
 // Page images are fetched in the page's own context (no worker privilege) -
@@ -1945,33 +1946,15 @@ async function saveConversationsWithLock() {
   // and tell the user how many were lost instead of dropping them silently.
   // The deterministic size-cap drops above are NOT a quota emergency - they
   // get their own truthful notice below.
-  let sizeDropped = countDropped + globallyLimited.dropped + emptied;
-  let quotaDropped = 0;
-  for (let attempt = 0; ; attempt++) {
-    try {
-      await chrome.storage.local.set({ [HISTORY_STORAGE_KEY]: merged });
-      break;
-    } catch (err) {
-      if (attempt === 0) {
-        // Only quota pressure justifies the lossy escalation. A transient
-        // extension-storage failure must not strip display copies or start
-        // dropping conversations just because it happened during a save.
-        if (err?.name === "QuotaExceededError" || /quota|QUOTA_BYTES/i.test(String(err?.message || ""))) {
-          merged = compressForQuota(merged);
-          continue;
-        }
-        throw err;
-      }
-      if (attempt >= 4 || merged.length <= 1) throw err;
-      const kept = Math.max(1, Math.floor(merged.length / 2));
-      quotaDropped += merged.length - kept;
-      merged = merged.slice(0, kept);
-    }
-  }
+  const sizeDropped = countDropped + globallyLimited.dropped + emptied;
+  const { conversations: written, dropped: quotaDropped } = await writeHistoryWithQuotaEscalation(
+    merged,
+    (candidate) => chrome.storage.local.set({ [HISTORY_STORAGE_KEY]: candidate }),
+  );
   // A quota-shrunken attachment preview needs no bookkeeping here: the message
   // keeps its id, and the next merge keeps the shorter stored preview of that id
   // (see reconcileDuplicate in conversation-store.js).
-  conversations = merged;
+  conversations = written;
   renderHistorySelect();
   scheduleHistoryRender();
   if (sizeDropped > 0) {
@@ -2220,36 +2203,6 @@ function decodeTextBytes(bytes) {
   return utf8;
 }
 
-function readU16(view, offset) { return view.getUint16(offset, true); }
-function readU32(view, offset) { return view.getUint32(offset, true); }
-
-async function inflateRaw(bytes, limit = MAX_ZIP_ENTRY_BYTES) {
-  if (typeof DecompressionStream === "undefined") {
-    throw new Error(t(currentLang, "sp_zip_error_decompressionUnsupported"));
-  }
-  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
-  // Read incrementally and stop at a hard cap: the uncompressed size declared
-  // in a ZIP header is attacker-controlled, so a small "zip bomb" could
-  // otherwise expand to gigabytes in memory.
-  const reader = stream.getReader();
-  const chunks = [];
-  let total = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.length;
-    if (total > limit) {
-      await reader.cancel().catch(() => {});
-      return null;
-    }
-    chunks.push(value);
-  }
-  const out = new Uint8Array(total);
-  let pos = 0;
-  for (const chunk of chunks) { out.set(chunk, pos); pos += chunk.length; }
-  return out;
-}
-
 // What extractZipText() leaves out is reported to the user, never dropped
 // silently. For each category of left-out text files the report keeps the count
 // and only the first few names, so a ZIP with thousands of entries cannot bloat
@@ -2291,17 +2244,12 @@ async function extractZipText(file, maxTotalChars = MAX_TOTAL_EXTRACTED_CHARS) {
   // a single entry can never legitimately exceed it in UTF-8 worst case.
   const entryByteCap = Math.min(MAX_ZIP_ENTRY_BYTES, maxChars * 4);
   const bytes = new Uint8Array(await file.arrayBuffer());
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  let eocd = -1;
-  const min = Math.max(0, bytes.length - 65557);
-  for (let i = bytes.length - 22; i >= min; i--) {
-    if (i >= 0 && readU32(view, i) === 0x06054b50) { eocd = i; break; }
-  }
+  const eocd = findEocdOffset(bytes);
   if (eocd < 0) throw new Error(t(currentLang, "sp_zip_error_invalidFile"));
 
-  const entryCount = readU16(view, eocd + 10);
-  const centralSize = readU32(view, eocd + 12);
-  const centralOffset = readU32(view, eocd + 16);
+  const entryCount = readU16LE(bytes, eocd + 10);
+  const centralSize = readU32LE(bytes, eocd + 12);
+  const centralOffset = readU32LE(bytes, eocd + 16);
   // A ZIP64 archive writes 0xFFFF / 0xFFFFFFFF into each of these fields whose real
   // value does not fit, and keeps it in a ZIP64 record that this reader does not
   // parse. Say so here: left to the range check below, a saturated offset or size is
@@ -2333,15 +2281,15 @@ async function extractZipText(file, maxTotalChars = MAX_TOTAL_EXTRACTED_CHARS) {
   };
 
   while (offset + 46 <= bytes.length && entriesRead < entryCount) {
-    if (readU32(view, offset) !== 0x02014b50) break;
-    const flags = readU16(view, offset + 8);
-    const method = readU16(view, offset + 10);
-    const compressedSize = readU32(view, offset + 20);
-    const uncompressedSize = readU32(view, offset + 24);
-    const nameLen = readU16(view, offset + 28);
-    const extraLen = readU16(view, offset + 30);
-    const commentLen = readU16(view, offset + 32);
-    const localOffset = readU32(view, offset + 42);
+    if (readU32LE(bytes, offset) !== 0x02014b50) break;
+    const flags = readU16LE(bytes, offset + 8);
+    const method = readU16LE(bytes, offset + 10);
+    const compressedSize = readU32LE(bytes, offset + 20);
+    const uncompressedSize = readU32LE(bytes, offset + 24);
+    const nameLen = readU16LE(bytes, offset + 28);
+    const extraLen = readU16LE(bytes, offset + 30);
+    const commentLen = readU16LE(bytes, offset + 32);
+    const localOffset = readU32LE(bytes, offset + 42);
     const nameBytes = bytes.slice(offset + 46, offset + 46 + nameLen);
     let name = decodeUtf8(nameBytes);
     // Archives created by tools that do not set the UTF-8 flag (bit 11) store
@@ -2383,13 +2331,13 @@ async function extractZipText(file, maxTotalChars = MAX_TOTAL_EXTRACTED_CHARS) {
     // is read as compressedSize bytes and decoded as they are, so a header that claims
     // a small uncompressedSize while compressedSize is large must not get past this
     // check (it would be copied and decoded in full, then cut to the character budget,
-    // using the budget up). A deflated entry is bounded by inflateRaw() below instead.
+    // using the budget up). A deflated entry is bounded by inflateRawLimited() below instead.
     const declared = method === 0 ? Math.max(uncompressedSize, compressedSize) : uncompressedSize;
     if (declared > entryByteCap) { addToZipBucket(report.tooLarge, name); continue; }
-    if (localOffset + 30 > bytes.length || readU32(view, localOffset) !== 0x04034b50) { addToZipBucket(report.unreadable, name); continue; }
+    if (localOffset + 30 > bytes.length || readU32LE(bytes, localOffset) !== 0x04034b50) { addToZipBucket(report.unreadable, name); continue; }
 
-    const localNameLen = readU16(view, localOffset + 26);
-    const localExtraLen = readU16(view, localOffset + 28);
+    const localNameLen = readU16LE(bytes, localOffset + 26);
+    const localExtraLen = readU16LE(bytes, localOffset + 28);
     const dataStart = localOffset + 30 + localNameLen + localExtraLen;
     const dataEnd = dataStart + compressedSize;
     // Only "stored" (0) and "deflate" (8) entries can be read.
@@ -2400,7 +2348,9 @@ async function extractZipText(file, maxTotalChars = MAX_TOTAL_EXTRACTED_CHARS) {
     const compressed = bytes.slice(dataStart, dataEnd);
     let content;
     try {
-      content = method === 0 ? compressed : await inflateRaw(compressed, entryByteCap);
+      content = method === 0
+        ? compressed
+        : await inflateRawLimited(compressed, entryByteCap, t(currentLang, "sp_zip_error_decompressionUnsupported"));
     } catch (err) {
       // No DecompressionStream at all is a limit of the browser, not damage to this
       // entry: that still fails the attachment, with its own message.

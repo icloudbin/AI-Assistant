@@ -435,6 +435,37 @@ function repairRestoredDuplicates(conversations, storageIds = new Set(), now = D
   return kept;
 }
 
+function isQuotaExceededError(err) {
+  return err?.name === "QuotaExceededError" || /quota|QUOTA_BYTES/i.test(String(err?.message || ""));
+}
+
+// Writes conversation history via `writeFn(list)` with progressive fallback on
+// storage-quota pressure: first condense attachment previews and drop display
+// copies (preserving every conversation), then halve the oldest conversations.
+// Non-quota storage failures rethrow immediately without dropping history.
+async function writeHistoryWithQuotaEscalation(conversations, writeFn) {
+  let list = conversations;
+  let condensed = false;
+  let dropped = 0;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await writeFn(list);
+      return { conversations: list, condensed, dropped };
+    } catch (err) {
+      if (!isQuotaExceededError(err)) throw err;
+      if (attempt === 0) {
+        list = compressForQuota(list);
+        condensed = true;
+        continue;
+      }
+      if (attempt >= 4 || list.length <= 1) throw err;
+      const kept = Math.max(1, Math.floor(list.length / 2));
+      dropped += list.length - kept;
+      list = list.slice(0, kept);
+    }
+  }
+}
+
 export {
   cleanForTopic,
   makeTopicTitle,
@@ -443,6 +474,7 @@ export {
   normalizeStoredPageContext,
   repairRestoredDuplicates,
   compressForQuota,
+  writeHistoryWithQuotaEscalation,
   limitStoredConversationMessages,
   limitStoredHistoryBytes,
   MAX_STORED_MESSAGES_PER_CONVERSATION,

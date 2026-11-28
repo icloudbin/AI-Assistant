@@ -26,7 +26,8 @@ import { encryptSecrets, decryptSecrets, MIN_PASSPHRASE_LENGTH } from "../settin
 import { withHistoryLock, withMessageIds, isValidMessageId, isValidTimestamp } from "../conversation-store.js";
 import { normalizeHistoryGeneration, isHistoryGenerationCurrent } from "../history-generation.js";
 import { nextHistoryGeneration } from "../history-generation.js";
-import { compressForQuota, cleanForTopic, limitStoredConversationMessages, limitStoredHistoryBytes, normalizeStoredPageContext, repairRestoredDuplicates } from "../sidepanel/history-manager.js";
+import { writeHistoryWithQuotaEscalation, cleanForTopic, limitStoredConversationMessages, limitStoredHistoryBytes, normalizeStoredPageContext, repairRestoredDuplicates } from "../sidepanel/history-manager.js";
+import { createZip, readU16LE, readU32LE, findEocdOffset, inflateRawLimited } from "../zip-utils.js";
 import { migrateLegacyMessage, normalizeAttachments } from "../attachments.js";
 import { sanitizePiiMap } from "../privacy/pii-filter.js";
 import { cutAtCodePointBoundary, MAX_CUSTOM_PROMPT_CHARS } from "../models.js";
@@ -364,166 +365,17 @@ function conversationToText(conversation, index) {
   return lines.join("\n");
 }
 
-function u16le(value) {
-  return new Uint8Array([value & 0xff, (value >>> 8) & 0xff]);
-}
-
-function u32le(value) {
-  return new Uint8Array([
-    value & 0xff,
-    (value >>> 8) & 0xff,
-    (value >>> 16) & 0xff,
-    (value >>> 24) & 0xff,
-  ]);
-}
-
-function concatBytes(...arrays) {
-  const total = arrays.reduce((sum, a) => sum + a.length, 0);
-  const out = new Uint8Array(total);
-  let offset = 0;
-  for (const a of arrays) {
-    out.set(a, offset);
-    offset += a.length;
-  }
-  return out;
-}
-
-let crcTable = null;
-function makeCrcTable() {
-  const table = new Uint32Array(256);
-  for (let n = 0; n < 256; n++) {
-    let c = n;
-    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
-    table[n] = c >>> 0;
-  }
-  return table;
-}
-
-function crc32(bytes) {
-  if (!crcTable) crcTable = makeCrcTable();
-  let crc = 0xffffffff;
-  for (const b of bytes) crc = (crc >>> 8) ^ crcTable[(crc ^ b) & 0xff];
-  return (crc ^ 0xffffffff) >>> 0;
-}
-
-// Creates a standards-compliant ZIP archive using the "stored" method (no compression).
-// It is intentionally dependency-free so the extension can export backups offline.
-function createZip(entries) {
-  const encoder = new TextEncoder();
-  const localParts = [];
-  const centralParts = [];
-  let localOffset = 0;
-
-  for (const entry of entries) {
-    const nameBytes = encoder.encode(entry.name);
-    const data = typeof entry.data === "string" ? encoder.encode(entry.data) : entry.data;
-    const crc = crc32(data);
-    const localHeader = concatBytes(
-      new Uint8Array([0x50, 0x4b, 0x03, 0x04]),
-      u16le(20),           // version needed to extract
-      u16le(0x0800),       // UTF-8 filenames
-      u16le(0),            // stored, no compression
-      u16le(0),            // time
-      u16le(0x0021),       // date: 1980-01-01 (0 is an invalid DOS date)
-      u32le(crc),
-      u32le(data.length),
-      u32le(data.length),
-      u16le(nameBytes.length),
-      u16le(0),
-      nameBytes,
-      data
-    );
-    localParts.push(localHeader);
-
-    const centralHeader = concatBytes(
-      new Uint8Array([0x50, 0x4b, 0x01, 0x02]),
-      u16le(20),             // version made by
-      u16le(20),             // version needed
-      u16le(0x0800),         // UTF-8 filenames
-      u16le(0),              // stored
-      u16le(0),              // time
-      u16le(0x0021),         // date: 1980-01-01
-      u32le(crc),
-      u32le(data.length),
-      u32le(data.length),
-      u16le(nameBytes.length),
-      u16le(0),
-      u16le(0),
-      u16le(0),
-      u16le(0),
-      u32le(0),
-      u32le(localOffset),
-      nameBytes
-    );
-    centralParts.push(centralHeader);
-    localOffset += localHeader.length;
-  }
-
-  const localData = concatBytes(...localParts);
-  const centralData = concatBytes(...centralParts);
-  const end = concatBytes(
-    new Uint8Array([0x50, 0x4b, 0x05, 0x06]),
-    u16le(0),
-    u16le(0),
-    u16le(entries.length),
-    u16le(entries.length),
-    u32le(centralData.length),
-    u32le(localData.length),
-    u16le(0)
-  );
-
-  return concatBytes(localData, centralData, end);
-}
-
-
 // Reads standard ZIP backups offline, including Deflate-compressed WinZip archives.
 // The exporter still writes uncompressed entries, while restore accepts both
 // ZIP methods 0 (stored) and 8 (Deflate).
-function readU16le(bytes, offset) {
-  return bytes[offset] | (bytes[offset + 1] << 8);
-}
-
-function readU32le(bytes, offset) {
-  return (bytes[offset]
-    | (bytes[offset + 1] << 8)
-    | (bytes[offset + 2] << 16)
-    | (bytes[offset + 3] << 24)) >>> 0;
-}
-
-// Decompression limits for history restore.
 //
-// Every size stored in a ZIP header is attacker-controlled, so a few hundred KB
-// of Deflate data can expand to gigabytes ("zip bomb") and crash the Settings
-// tab - or, with overlapping entries, even without any compression at all. A
-// genuine backup is bounded by the chrome.storage.local quota (about 10 MB of
-// history), so these ceilings are far above anything the exporter produces.
+// Decompression limits for history restore: every size stored in a ZIP header
+// is attacker-controlled, so a few hundred KB of Deflate data can expand to
+// gigabytes ("zip bomb") and crash the Settings tab. A genuine backup is
+// bounded by the chrome.storage.local quota (~10 MB of history), so these
+// ceilings are far above anything the exporter produces.
 const ZIP_MAX_ENTRY_BYTES = 32 * 1024 * 1024;  // one entry, after decompression
 const ZIP_MAX_TOTAL_BYTES = 64 * 1024 * 1024;  // all entries combined
-
-// Inflates a raw Deflate stream, reading it chunk by chunk and aborting as soon
-// as the output would exceed maxBytes. Unlike `new Response(stream).arrayBuffer()`
-// this never holds more than maxBytes (plus one chunk) in memory.
-// Returns null when the limit is exceeded; throws if the data is not valid Deflate.
-async function inflateRawLimited(bytes, maxBytes) {
-  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
-  const reader = stream.getReader();
-  const chunks = [];
-  let total = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.length;
-    if (total > maxBytes) {
-      await reader.cancel().catch(() => {});
-      return null;
-    }
-    chunks.push(value);
-  }
-  const out = new Uint8Array(total);
-  let pos = 0;
-  for (const chunk of chunks) { out.set(chunk, pos); pos += chunk.length; }
-  return out;
-}
 
 async function extractZipEntries(bytes) {
   const decoder = new TextDecoder("utf-8", { fatal: false });
@@ -531,39 +383,34 @@ async function extractZipEntries(bytes) {
 
   // Find the End of Central Directory record. This lets us correctly handle
   // normal WinZip/Deflate archives, including archives that use data descriptors.
-  const EOCD = 0x06054b50;
-  let eocd = -1;
-  const min = Math.max(0, bytes.length - 0xffff - 22);
-  for (let i = bytes.length - 22; i >= min; i--) {
-    if (readU32le(bytes, i) === EOCD) { eocd = i; break; }
-  }
+  const eocd = findEocdOffset(bytes);
   if (eocd < 0) throw new Error(t(currentLang, "zip_error_eocdNotFound"));
 
-  const entryCount = readU16le(bytes, eocd + 10);
-  const centralSize = readU32le(bytes, eocd + 12);
-  const centralOffset = readU32le(bytes, eocd + 16);
+  const entryCount = readU16LE(bytes, eocd + 10);
+  const centralSize = readU32LE(bytes, eocd + 12);
+  const centralOffset = readU32LE(bytes, eocd + 16);
   if (entryCount > 200) throw new Error(t(currentLang, "zip_error_tooManyEntries"));
   if (centralOffset + centralSize > bytes.length) throw new Error(t(currentLang, "zip_error_invalidCentralDir"));
 
   let offset = centralOffset;
   let totalBytes = 0;
   for (let i = 0; i < entryCount; i++) {
-    if (offset + 46 > bytes.length || readU32le(bytes, offset) !== 0x02014b50) {
+    if (offset + 46 > bytes.length || readU32LE(bytes, offset) !== 0x02014b50) {
       throw new Error(t(currentLang, "zip_error_invalidCentralDirEntry"));
     }
 
-    const flags = readU16le(bytes, offset + 8);
+    const flags = readU16LE(bytes, offset + 8);
     // General-purpose bit 0 marks the entry as password-encrypted, which
     // this reader cannot decrypt - parsing it would yield garbage. Fail
     // with a clear message instead.
     if (flags & 1) throw new Error(t(currentLang, "zip_error_encrypted"));
-    const method = readU16le(bytes, offset + 10);
-    const compressedSize = readU32le(bytes, offset + 20);
-    const uncompressedSize = readU32le(bytes, offset + 24);
-    const nameLength = readU16le(bytes, offset + 28);
-    const extraLength = readU16le(bytes, offset + 30);
-    const commentLength = readU16le(bytes, offset + 32);
-    const localOffset = readU32le(bytes, offset + 42);
+    const method = readU16LE(bytes, offset + 10);
+    const compressedSize = readU32LE(bytes, offset + 20);
+    const uncompressedSize = readU32LE(bytes, offset + 24);
+    const nameLength = readU16LE(bytes, offset + 28);
+    const extraLength = readU16LE(bytes, offset + 30);
+    const commentLength = readU16LE(bytes, offset + 32);
+    const localOffset = readU32LE(bytes, offset + 42);
     const nameStart = offset + 46;
     const name = decoder.decode(bytes.slice(nameStart, nameStart + nameLength));
 
@@ -581,11 +428,11 @@ async function extractZipEntries(bytes) {
     totalBytes += uncompressedSize;
     if (totalBytes > ZIP_MAX_TOTAL_BYTES) throw new Error(t(currentLang, "zip_error_expandedTooLarge"));
 
-    if (localOffset + 30 > bytes.length || readU32le(bytes, localOffset) !== 0x04034b50) {
+    if (localOffset + 30 > bytes.length || readU32LE(bytes, localOffset) !== 0x04034b50) {
       throw new Error(t(currentLang, "zip_error_invalidLocalHeader"));
     }
-    const localNameLength = readU16le(bytes, localOffset + 26);
-    const localExtraLength = readU16le(bytes, localOffset + 28);
+    const localNameLength = readU16LE(bytes, localOffset + 26);
+    const localExtraLength = readU16LE(bytes, localOffset + 28);
     const dataStart = localOffset + 30 + localNameLength + localExtraLength;
     const dataEnd = dataStart + compressedSize;
     if (dataStart > bytes.length || dataEnd > bytes.length) throw new Error(t(currentLang, "zip_error_entryExceedsFileSize"));
@@ -596,13 +443,11 @@ async function extractZipEntries(bytes) {
     if (method === 0) {
       data = compressed;
     } else if (method === 8) {
-      if (typeof DecompressionStream === "undefined") {
-        throw new Error(t(currentLang, "zip_error_deflateUnsupported"));
-      }
       try {
         // Output may never exceed the declared size (itself already capped above).
-        data = await inflateRawLimited(compressed, Math.min(uncompressedSize, ZIP_MAX_ENTRY_BYTES));
+        data = await inflateRawLimited(compressed, Math.min(uncompressedSize, ZIP_MAX_ENTRY_BYTES), t(currentLang, "zip_error_deflateUnsupported"));
       } catch (err) {
+        if (typeof DecompressionStream === "undefined") throw err;
         throw new Error(t(currentLang, "zip_error_decompressFailed_template", { name, detail: err?.message || t(currentLang, "zip_error_invalidDeflateData") }));
       }
       // null = the stream kept producing data past its declared size: a lying
@@ -865,25 +710,11 @@ async function restoreHistory() {
       // and restore NOTHING. Same lossy-but-keeps-everything escalation. The
       // deterministic size-cap drops are NOT a quota emergency - they are
       // reported with their own truthful notice.
-      let condensed = false;
-      let sizeDropped = countDropped + globallyLimited.dropped + emptied;
-      let dropped = 0;
-      for (let attempt = 0; ; attempt++) {
-        try {
-          await chrome.storage.local.set({ [HISTORY_STORAGE_KEY]: list });
-          break;
-        } catch (err) {
-          if (attempt === 0 && (err?.name === "QuotaExceededError" || /quota|QUOTA_BYTES/i.test(String(err?.message || "")))) {
-            list = compressForQuota(list);
-            condensed = true;
-            continue;
-          }
-          if (attempt >= 4 || list.length <= 1) throw err;
-          const kept = Math.max(1, Math.floor(list.length / 2));
-          dropped += list.length - kept;
-          list = list.slice(0, kept);
-        }
-      }
+      const sizeDropped = countDropped + globallyLimited.dropped + emptied;
+      const { condensed, dropped } = await writeHistoryWithQuotaEscalation(
+        list,
+        (candidate) => chrome.storage.local.set({ [HISTORY_STORAGE_KEY]: candidate }),
+      );
       return { condensed, sizeDropped, dropped, restoredCount: deduped.length };
     });
 

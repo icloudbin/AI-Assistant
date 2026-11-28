@@ -310,6 +310,7 @@ const READER_MODE_MAIN_PROSE_SHARE = 0.5;
 let readerModeNoiseCache = new WeakMap();
 let readerModeProseCache = new WeakMap();
 let readerModeMeasureCache = new WeakMap();
+let mdBlockDescendantCache = new WeakMap();
 let readerModePageProse = -1;
 // Cap the total number of nodes scored in one extraction. A page with many
 // nested candidates could otherwise make findReaderModeBestEl() do
@@ -321,6 +322,7 @@ function resetReaderModeCache() {
   readerModeNoiseCache = new WeakMap();
   readerModeProseCache = new WeakMap();
   readerModeMeasureCache = new WeakMap();
+  mdBlockDescendantCache = new WeakMap();
   readerModePageProse = -1;
   readerModeScoredNodes = 0;
 }
@@ -487,11 +489,10 @@ function readVisibleText(root, { filterNoise = true, skipElements = null } = {})
         if (skipElements?.has(c)) continue;
         const tag = c.localName;
         if (VISIBLE_TEXT_SKIP_TAGS.has(tag) || (filterNoise && readerModeIsNoise(c))) continue;
-        if (isDefinitelyHidden(c)) continue;
         // The body of a collapsed <details> is not rendered; only <summary> is.
         if (closedDetails && tag !== 'summary') continue;
         if (tag === 'br') {
-          if (visible) items.push({ text: '\n', pre: true });
+          if (visible && !isDefinitelyHidden(c)) items.push({ text: '\n', pre: true });
         } else if (depth < EXTRACT_MAX_DEPTH) {
           walk(c, depth + 1);
         }
@@ -967,8 +968,27 @@ const MD_BLOCK_TAGS = new Set([
   'hgroup', 'hr', 'li', 'main', 'ol', 'p', 'pre', 'section', 'summary', 'table',
   'tbody', 'thead', 'tfoot', 'tr', 'td', 'th', 'ul', 'caption',
 ]);
-const MD_BLOCK_SELECTOR = 'p,div,ul,ol,li,table,h1,h2,h3,h4,h5,h6,blockquote,pre,section,article,figure';
+const MD_BLOCK_DESCENDANT_TAGS = new Set([
+  'p', 'div', 'ul', 'ol', 'li', 'table', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+  'blockquote', 'pre', 'section', 'article', 'figure',
+]);
 const MD_LIST_MARK = '\u0001';
+const MD_LIST_MARK_RE = new RegExp(MD_LIST_MARK, 'g');
+
+function mdHasBlockDescendant(el, depth = 0) {
+  if (!el.childElementCount || depth >= MD_MAX_DEPTH) return false;
+  const cached = mdBlockDescendantCache.get(el);
+  if (cached !== undefined) return cached;
+  let found = false;
+  for (let child = el.firstElementChild; child; child = child.nextElementSibling) {
+    if (MD_BLOCK_DESCENDANT_TAGS.has(child.localName) || mdHasBlockDescendant(child, depth + 1)) {
+      found = true;
+      break;
+    }
+  }
+  mdBlockDescendantCache.set(el, found);
+  return found;
+}
 
 function mdDisplay(el) {
   try { return getComputedStyle(el).display || ''; } catch (err) { return ''; }
@@ -1191,7 +1211,7 @@ function mdBlocksOf(root, depth = 0) {
         if (list) blocks.push(depth > 0 ? MD_LIST_MARK + list : list);
       } else if (tag === 'blockquote') {
         flush();
-        const inner = mdBlocksOf(c, depth + 1).map((b) => b.replace(new RegExp(MD_LIST_MARK, 'g'), '')).join('\n\n');
+        const inner = mdBlocksOf(c, depth + 1).map((b) => b.replace(MD_LIST_MARK_RE, '')).join('\n\n');
         if (inner) blocks.push(inner.split('\n').map((l) => (l ? `> ${l}` : '>')).join('\n'));
       } else if (tag === 'pre') {
         flush();
@@ -1204,7 +1224,7 @@ function mdBlocksOf(root, depth = 0) {
       } else if (tag === 'hr') {
         flush();
         blocks.push('---');
-      } else if (mdIsBlock(c) || c.querySelector(MD_BLOCK_SELECTOR)) {
+      } else if (mdIsBlock(c) || mdHasBlockDescendant(c)) {
         flush();
         visit(c, level + 1);
         flush();
@@ -1219,7 +1239,7 @@ function mdBlocksOf(root, depth = 0) {
 }
 
 function mdCut(text) {
-  let out = text.replace(new RegExp(MD_LIST_MARK, 'g'), '').replace(/\n{3,}/g, '\n\n').trim();
+  let out = text.replace(MD_LIST_MARK_RE, '').replace(/\n{3,}/g, '\n\n').trim();
   if (out.length > PAGE_CONTEXT_CHAR_LIMIT) {
     pageTextTruncated = true;
     out = cutAtCodePointBoundary(out, PAGE_CONTEXT_CHAR_LIMIT);

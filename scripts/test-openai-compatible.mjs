@@ -764,6 +764,10 @@ assert.equal(openAICompatibleStreamError({ error: { code: 500 } }), '{"code":500
     assert.equal(calls.length, 2, "OTPM 429 retried exactly once");
     assert.equal(calls[0].max_completion_tokens, 65536, "first attempt declares the catalog cap");
     assert.equal(calls[1].max_completion_tokens, undefined, "the fallback drops the cap");
+    assert.equal(ctx.groqOmitMaxCompletionTokens, true, "OTPM fallback remembers to omit cap on subsequent batches");
+    await streamGroq(findKnownModel("groq-gpt-oss-120b"), "batch 2", null, [], [], ctx);
+    assert.equal(calls.length, 3, "subsequent call with same ctx avoids doomed capped attempt");
+    assert.equal(calls[2].max_completion_tokens, undefined, "subsequent call omits max_completion_tokens up front");
     // A plain rate-limit 429 (input TPM) does NOT retry - dropping the cap
     // cannot help, so the error surfaces immediately.
     calls.length = 0;

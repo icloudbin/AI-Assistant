@@ -11,6 +11,8 @@
 // Kept DOM-free so the arithmetic is directly unit-testable
 // (scripts/test-attachment-budget.mjs).
 
+import { dataUrlByteLength } from "../page-images.js";
+
 export const MAX_ATTACHMENTS = 10;
 // Shared by every text/zip attachment in ONE request (the same budget the ZIP
 // extractor used internally).
@@ -19,12 +21,7 @@ export const MAX_TOTAL_ATTACHMENT_TEXT_CHARS = 180000;
 // already capped at 12 MB (MAX_FILE_BYTES in sidepanel.js).
 export const MAX_TOTAL_ATTACHMENT_IMAGE_BYTES = 24 * 1024 * 1024;
 
-// Byte length of a data: URL's decoded payload. Used for image budgets and the
-// page-image cache; shared here to avoid a second, subtly different estimate.
-export function dataUrlByteLength(dataUrl) {
-  const encoded = String(dataUrl || "").split(",", 2)[1] || "";
-  return Math.floor((encoded.length * 3) / 4);
-}
+export { dataUrlByteLength };
 
 export function attachmentTextChars(attachments) {
   let total = 0;

@@ -75,19 +75,6 @@ body { display: flex; flex-direction: column; }
 .controls { display: flex; align-items: center; gap: 8px; }
 .toggle { display: flex; align-items: center; gap: 4px; color: var(--muted); font-size: 12px; cursor: pointer; }
 .context-mode { gap: 6px; }
-.context-mode select {
-  max-width: 130px;
-  min-width: 0;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  color: var(--text);
-  padding: 2px 4px;
-  font-size: 12px;
-  cursor: pointer;
-}
-.context-mode select:hover, .context-mode select:focus { outline: none; border-color: var(--accent); }
-.context-mode select:disabled { opacity: 0.6; cursor: not-allowed; }
 
 .icon-btn {
   background: transparent;
@@ -117,8 +104,6 @@ body { display: flex; flex-direction: column; }
   color: var(--muted);
 }
 .context-bar { display: flex; align-items: center; gap: 8px; }
-.context-allow { flex: none; font-size: 11px; padding: 2px 8px; border: 1px solid var(--border); border-radius: 6px; background: transparent; color: inherit; cursor: pointer; }
-.context-allow[hidden] { display: none; }
 .context-bar[hidden] { display: none; }
 .context-title { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
 

@@ -284,7 +284,7 @@ async function streamGroq(model, question, pageContext, history, images, ctx) {
     // 2026-11-07: 2048-3072 tokens, finish_reason "length" mid-essay).
     // Models without the field (qwen3.8-27b) must send NOTHING here - its
     // free tier rejects any declared cap above 1000 with HTTP 429 OTPM.
-    ...(model.maxOutputTokens ? { max_completion_tokens: model.maxOutputTokens } : {}),
+    ...(model.maxOutputTokens && !ctx.groqOmitMaxCompletionTokens ? { max_completion_tokens: model.maxOutputTokens } : {}),
   };
   const init = {
     method: "POST",
@@ -301,10 +301,12 @@ async function streamGroq(model, question, pageContext, history, images, ctx) {
   // same request ran to 2048 actual output tokens). Fall back ONCE to the
   // uncapped body - the reply may then stop at Groq's small default cap
   // (finish_reason "length", surfaced as usual), which still beats refusing
-  // outright. A plain rate-limit 429 and capless models never retry here.
+  // outright. Remember the fallback on `ctx` so later batches of the same
+  // multi-batch translation omit the cap up front without wasting a 429.
   if (!resp.ok && resp.status === 429 && body.max_completion_tokens) {
     const preRead = await readBoundedText(resp).catch(() => "");
     if (PROVIDER_OUTPUT_RATE_RE.test(preRead)) {
+      ctx.groqOmitMaxCompletionTokens = true;
       const uncapped = { ...body };
       delete uncapped.max_completion_tokens;
       resp = await fetchWithHeadersTimeout("https://api.groq.com/openai/v1/chat/completions", { ...init, body: JSON.stringify(uncapped) }, ctx);

@@ -68,6 +68,7 @@ const RUNTIME_FILES = [
   "page-images.js",
   "conversation-store.js",
   "attachments.js",
+  "zip-utils.js",
   "history-generation.js",
   "tavily-response.js",
   "providers/messages.js",

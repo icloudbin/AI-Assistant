@@ -781,6 +781,7 @@ chrome.runtime.onConnect.addListener((port) => {
         } finally {
           abortController.signal.removeEventListener("abort", onParentAbort);
           if (attemptCtx.truncatedByLength) callCtx.truncatedByLength = true;
+          if (attemptCtx.groqOmitMaxCompletionTokens) callCtx.groqOmitMaxCompletionTokens = true;
         }
       };
       let translationStoppedAt = null;
