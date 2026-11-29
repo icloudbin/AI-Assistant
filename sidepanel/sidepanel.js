@@ -3389,6 +3389,12 @@ async function handleSubmit(e, forcedQuestion = null, forcedIncludePageContext =
     const translateImageSource = translateMode === true
       && !(typeof translateSource === "string" && translateSource.trim())
       && userImageCount > 0;
+    // Dropped/attached image(s) + the Fact Check quick action: the user wants
+    // to fact-check the claims/meaning expressed in the attached image(s) only,
+    // independent of the active webpage/web form and independent of earlier
+    // conversation history.
+    const factCheckImageSource = factCheck === true && userImageCount > 0;
+    const imageOnlyQuickAction = translateImageSource || factCheckImageSource;
     const displayContent = attachmentList.length
       ? `${displayQuestion}\n\n📎 ${readyAttachments.map((a) => a.name).join(", ")}`
       : displayQuestion;
@@ -3440,7 +3446,7 @@ async function handleSubmit(e, forcedQuestion = null, forcedIncludePageContext =
     }
 
     let pageContext = null;
-    if (sendPage && !translateImageSource) {
+    if (sendPage && !imageOnlyQuickAction) {
       // Capture the page at the moment the user submits the request. The API
       // request must never reuse the page context shown or captured earlier.
       pageContext = await getActivePageContext(
@@ -3470,9 +3476,9 @@ async function handleSubmit(e, forcedQuestion = null, forcedIncludePageContext =
         pageContext = { captureFailed: true };
       }
     }
-    if (translateImageSource) {
-      // Nothing from the page goes out in an image-source translation; stop
-      // announcing the page in the context bar.
+    if (imageOnlyQuickAction) {
+      // Nothing from the page goes out in an image-source translation or fact
+      // check; stop announcing the page in the context bar.
       updateContextBar(null);
     }
 
@@ -3552,7 +3558,9 @@ async function handleSubmit(e, forcedQuestion = null, forcedIncludePageContext =
       ? `${baseQuestionForApi}\n\n[CURRENT PAGE VISUALS]\n${pageVisualInputCount} current-page visual input${pageVisualInputCount === 1 ? " is" : "s are"} attached. Analyze and incorporate the visible page images when they are relevant to the requested summary, translation, explanation, key points, or fact check. Do not describe images from earlier conversation turns.\n[/CURRENT PAGE VISUALS]`
       : translateImageSource
         ? `${baseQuestionForApi}\n\n[CURRENT PAGE VISUALS]\nThe source text to translate is contained inside the attached image input(s): read the text in the image and translate it into the target language. The current web page is not the source and must not be translated.\n[/CURRENT PAGE VISUALS]`
-        : baseQuestionForApi;
+        : factCheckImageSource
+          ? `${baseQuestionForApi}\n\n[IMAGE FACT CHECK]\nThe content to fact-check is contained inside the attached image input(s): examine the image(s), understand the factual claims or meaning they express, and verify whether they are factual. Do not use any current webpage or web form content, and do not use any earlier conversation turns or history.\n[/IMAGE FACT CHECK]`
+          : baseQuestionForApi;
 
     // Page-context epoch. A page change starts a new epoch, and every later
     // request in that epoch sends ONLY turns from the epoch. Doing this on the
@@ -3610,12 +3618,13 @@ async function handleSubmit(e, forcedQuestion = null, forcedIncludePageContext =
         // non-null here by mistake. This is independent of attached images
         // (below), which are unrelated to this toggle and always sent when
         // present.
-        includePageContext: sendPage && !translateImageSource,
-        pageContext: sendPage && !translateImageSource ? pageContext : null,
+        includePageContext: sendPage && !imageOnlyQuickAction,
+        pageContext: sendPage && !imageOnlyQuickAction ? pageContext : null,
         // Only turns from the current page-context epoch. The UI history keeps
         // everything, but a previous page's assistant answers must not return
-        // on the next follow-up after a page change.
-        history: historyForApi,
+        // on the next follow-up after a page change. Fact Check and Translate
+        // are self-contained and never carry prior history.
+        history: (factCheck === true || translateMode === true) ? [] : historyForApi,
         images: [
           ...readyAttachments.filter((a) => a.kind === "image" && a.dataUrl).map((a) => ({ name: a.name, dataUrl: a.dataUrl })),
           ...automaticPageImages,
@@ -3623,7 +3632,9 @@ async function handleSubmit(e, forcedQuestion = null, forcedIncludePageContext =
         ],
         // Send the exact model selected at submit time.
         modelId: selectedModel.id,
-        factCheck: factCheck ? { enabled: true, selectedText: factCheckSelectedText } : null,
+        factCheck: factCheck
+          ? { enabled: true, selectedText: factCheckImageSource ? "" : factCheckSelectedText, imageSource: factCheckImageSource }
+          : null,
         // Summarize, Translate, and Key Points remain page-only transforms.
         // Explain explicitly opts into Tavily research, while Fact Check uses
         // its dedicated claim-verification research path.
@@ -3893,16 +3904,17 @@ async function runQuickPageAction(apiPromptKey, displayPromptKey, factCheck = fa
   // the API prompt names the language in English, the visible bubble in the UI language.
   const target = translateMode ? await getPreferredTranslationLanguage() : null;
   const vars = target ? { api: { language: t("en", target.nameKey) }, display: { language: t(lang, target.nameKey) } } : {};
-  const apiPrompt = t("en", apiPromptKey, vars.api);
-  const displayPrompt = t(lang, displayPromptKey, vars.display);
-  // Fact Check keeps its dedicated Tavily path. Explain performs Tavily
-  // research for supporting context; the remaining quick actions stay local.
-  // The fact-check claim is the user's current page selection: this argument
-  // used to be hardcoded "", so every search ran on claims mined from the
-  // REDACTED page text. The background worker filters the selection like any
-  // other field and restores only [NAME#n] in its Tavily query. An empty
-  // selection still sends "" - background then falls back to page claims.
-  const factCheckSelectedText = factCheck ? await getActivePageSelection() : "";
+  const hasReadyUserImage = attachments.some((a) => a.status === "ready" && a.kind === "image" && a.dataUrl);
+  const factCheckImageMode = factCheck === true && hasReadyUserImage;
+  const effectiveApiPromptKey = factCheckImageMode ? "quickFactCheckImage_prompt" : apiPromptKey;
+  const effectiveDisplayPromptKey = factCheckImageMode ? "quickFactCheckImage_display" : displayPromptKey;
+  const apiPrompt = t("en", effectiveApiPromptKey, vars.api);
+  const displayPrompt = t(lang, effectiveDisplayPromptKey, vars.display);
+  // Fact Check keeps its dedicated Tavily path when checking a page or
+  // selection. When checking a user-attached image, ignore the active page and
+  // any highlighted text on it.
+  const isReadingAttachment = attachments.some((a) => a.status === "reading");
+  const factCheckSelectedText = factCheck && !factCheckImageMode && !isReadingAttachment ? await getActivePageSelection() : "";
   await handleSubmit(null, apiPrompt, true, displayPrompt, factCheck, factCheckSelectedText, !factCheck && !forceWebResearch, true, forceWebResearch, translateMode, null, "text", false, target?.code ?? null);
 }
 

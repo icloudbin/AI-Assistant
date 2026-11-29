@@ -618,6 +618,15 @@ chrome.runtime.onConnect.addListener((port) => {
       const normalizedImages = Array.isArray(images) ? images.filter((img) => img && typeof img.dataUrl === "string" && /^data:image\/(jpeg|png|gif|webp);base64,/i.test(img.dataUrl)) : [];
       if (normalizedImages.length !== (Array.isArray(images) ? images.length : 0)) throw new Error(t(lang, "bg_error_imagesEncoding"));
 
+      // Image-based fact check: the user attached image(s) and clicked Fact
+      // Check. It must evaluate only the attached image(s) with no webpage /
+      // web-form context and no earlier conversation history.
+      const isImageFactCheck = factCheck?.enabled === true
+        && (factCheck.imageSource === true || (normalizedImages.length > 0 && !requestPageContext && !factCheck.selectedText));
+      if (isImageFactCheck) {
+        requestPageContext = null;
+      }
+
       // Per-model page budget (free tiers reject/rate-limit big requests).
       // Translation is not cut to this per-model budget (it relies on the clear
       // error hint below). It does have a hard size limit, though; when the
@@ -721,13 +730,20 @@ chrome.runtime.onConnect.addListener((port) => {
         }
       }
       if (factCheck?.enabled) {
-        const research = await runTavilyFactCheckResearch({
-          question,
-          pageContext: requestPageContext,
-          ctx,
-          selectedText: factCheck.selectedText || "",
-        });
-        effectiveQuestion = research.prompt;
+        if (isImageFactCheck) {
+          if (!normalizedImages.length) {
+            throw new Error(t(lang, "bg_error_factCheckNoClaims"));
+          }
+          effectiveQuestion = buildImageFactCheckPrompt(question, ctx.lang);
+        } else {
+          const research = await runTavilyFactCheckResearch({
+            question,
+            pageContext: requestPageContext,
+            ctx,
+            selectedText: factCheck.selectedText || "",
+          });
+          effectiveQuestion = research.prompt;
+        }
       } else if (!noWebResearch && translateMode !== true) {
         // Normal questions use web research when the user asks for it
         // explicitly, or - only if "Automatically search the web" is on in
@@ -1708,6 +1724,24 @@ Rules:
 TAVILY WEB EVIDENCE:
 ${evidenceBlock}`,
   };
+}
+
+function buildImageFactCheckPrompt(question, lang) {
+  return `${question}
+
+You are performing a fact check on the attached image(s) only.
+
+${factCheckLanguageInstruction(lang)}
+
+Rules:
+1. Focus exclusively on the attached image(s): examine the visual content, any text, captions, figures, dates, quotes, or diagrams inside the image(s), and the overall meaning or factual claim being conveyed.
+2. Do not use or reference any webpage, web form, or earlier conversation history.
+3. For each key factual claim or implied assertion in the image(s), give: Claim, Verdict (Confirmed / Partially supported / Misleading / False / Unverified), Explanation, and Sources (only when you know an authoritative source with certainty).
+4. If a claim cannot be verified with certainty, clearly say "Unverified" rather than guessing.
+5. Never invent a source, URL, publication date, quote, or fact.
+6. End with a short overall assessment of whether what the image conveys is factual.
+7. Keep any source URLs as plain URLs.
+8. The output language requirement above is mandatory even when text in the image is written in another language.`;
 }
 
 

@@ -586,6 +586,69 @@ try {
     });
   });
 
+  // ===================== Fact Check with a dropped image =====================
+
+  await test("Fact Check with a dropped image checks ONLY the image (ignores web page, selection, history, and Tavily)", async () => {
+    await scenario({ seed: { imageNoticeAcknowledged: true, pageVisualsEnabled: true, tavilyApiKey: "tvly-test" }, web: HOSTS.plain }, async ({ panel, sites }) => {
+      await waitBar(panel, `${PAGE_MARKER} Title`);
+      // Populate earlier conversation history and highlight text on the page (simulating a web form / page with prior chat).
+      await send(panel, "HISTORYMARK earlier question about the form");
+      await sites[HOSTS.plain].evaluate(() => {
+        const p = document.querySelector("h1");
+        if (p) {
+          const r = document.createRange();
+          r.selectNodeContents(p);
+          const sel = window.getSelection();
+          sel.removeAllRanges();
+          sel.addRange(r);
+        }
+      });
+      await sites[HOSTS.plain].bringToFront();
+      await showSite(panel, sites[HOSTS.plain], HOSTS.plain);
+      // Drop an image directly onto #questionInput (the question box).
+      await panel.evaluate(([data, fileName]) => {
+        const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+        const dt = new DataTransfer();
+        dt.items.add(new File([bytes], fileName, { type: "image/png" }));
+        document.getElementById("questionInput").dispatchEvent(new DragEvent("drop", { dataTransfer: dt, bubbles: true, cancelable: true }));
+      }, [RED_PNG_B64, "claim.png"]);
+      await waitFor(async () => (await panel.$$eval("#attachmentList .attachment-state", (els) => els.map((e) => e.textContent))).some((t) => /ready/i.test(t)), "dropped image ready");
+
+      const before = provider.requests.length;
+      const beforeQueries = tavily.queries.length;
+      await quickAction(panel, "#quickFactCheckBtn");
+
+      const made = provider.requests.slice(before).join("\n");
+      assert.ok(made.length >= 1, "no provider request was made");
+      assert.ok(/data:image\/png;base64,/.test(made), "the dropped image did not reach the provider");
+      assert.ok(made.includes("fact check on the attached image(s) only"), "the request did not instruct image-only fact check");
+      assert.ok(!made.includes(PAGE_MARKER), "the current webpage content leaked into the image fact-check request");
+      assert.ok(!made.includes("HISTORYMARK"), "earlier user history leaked into the image fact-check request");
+      assert.ok(!made.includes("default answer"), "earlier assistant history leaked into the image fact-check request");
+      assert.ok(!made.includes(BLUE_SEGMENT), "a page image was stacked onto the user's dropped image");
+      assert.equal(tavily.queries.length, beforeQueries, "Tavily should not be queried with page/selection claims for an image fact check");
+      assert.equal(await bar(panel), "", "the context bar should stop announcing the page for an image fact check");
+      const lastUserBubble = await panel.$$eval(".bubble.user .bubble-text", (els) => els.at(-1)?.textContent || "");
+      assert.ok(lastUserBubble.includes("attached image"), `unexpected user bubble text: ${lastUserBubble}`);
+      assert.ok(!lastUserBubble.includes("current page"), `user bubble still mentions current page: ${lastUserBubble}`);
+    });
+  });
+
+  await test("Fact Check with a dropped image works even when no Tavily API key is configured", async () => {
+    await scenario({ seed: { imageNoticeAcknowledged: true }, web: HOSTS.plain }, async ({ panel }) => {
+      await waitBar(panel, `${PAGE_MARKER} Title`);
+      await dropFile(panel, RED_PNG_B64, "claim.png");
+      await waitFor(async () => (await panel.$$eval("#attachmentList .attachment-state", (els) => els.map((e) => e.textContent))).some((t) => /ready/i.test(t)), "dropped image ready");
+      const before = provider.requests.length;
+      await quickAction(panel, "#quickFactCheckBtn");
+      const made = provider.requests.slice(before).join("\n");
+      assert.ok(/data:image\/png;base64,/.test(made), "the dropped image did not reach the provider");
+      assert.ok(!made.includes(PAGE_MARKER), "the page content was sent with the image fact check");
+      const errors = await panel.$$eval(".bubble.error", (els) => els.map((e) => e.textContent));
+      assert.deepEqual(errors, [], `unexpected error bubbles: ${errors.join(" | ")}`);
+    });
+  });
+
   // ===================== cancel during the pre-send window =====================
 
   await test("Clear during the page capture abandons the turn without a trace (no resurrection)", async () => {

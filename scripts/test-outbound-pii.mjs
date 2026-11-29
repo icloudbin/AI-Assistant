@@ -673,6 +673,28 @@ delete store.customPrompt;
   );
 }
 
+// Image fact check: even if pageContext, selectedText, or history were present
+// on the payload, background.js drops all of them and never calls Tavily.
+{
+  const imgData = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+  r = await ask({
+    question: "Fact-check the attached image(s).",
+    pageContext: { tabId: 1, title: "Web Form", url: "https://e.com/form", text: "WEBFORMMARK secret form content" },
+    includePageContext: true,
+    history: [
+      { role: "user", content: "HISTORYMARK earlier question" },
+      { role: "assistant", content: "HISTORYREPLY earlier reply" },
+    ],
+    images: [{ name: "claim.png", dataUrl: imgData }],
+    factCheck: { enabled: true, selectedText: "SELECTIONMARK stale selection", imageSource: true },
+  });
+  const tavily = r.sent.filter((s) => s.url.includes("tavily"));
+  const modelBodies = r.sent.filter((s) => !s.url.includes("tavily")).map((s) => s.body).join(" ");
+  check("image fact check: completes without calling Tavily", r.final.type === "DONE" && tavily.length === 0, `final=${r.final.type} tavily=${tavily.length}`);
+  check("image fact check: drops pageContext, selectedText, and history", !modelBodies.includes("WEBFORMMARK") && !modelBodies.includes("SELECTIONMARK") && !modelBodies.includes("HISTORYMARK") && !modelBodies.includes("HISTORYREPLY"), modelBodies.slice(0, 300));
+  check("image fact check: sends image and image-only fact-check prompt", modelBodies.includes(imgData) && modelBodies.includes("fact check on the attached image(s) only"));
+}
+
 // Filter off: the same data must pass through unchanged (proves the test can detect leaks).
 store.piiFilterEnabled = false;
 const off = await ask({ question: "x", pageContext, noWebResearch: true });
