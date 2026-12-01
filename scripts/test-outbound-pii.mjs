@@ -93,11 +93,11 @@ const pageContext = { tabId: 1, title: "Page", url: "https://example.com/p", tex
 const cases = {
   "plain question": { question: `Hi ${piiText}`, pageContext, noWebResearch: true },
   "history": { question: "ok", pageContext, noWebResearch: true, history: [{ role: "user", content: piiText }] },
-  // A highlighted fact-check claim is filtered like every other field. (From
-  // v1.10.125 to v1.10.163 it went out UNFILTERED by design, so this case was
-  // not in the loop; the Tavily query's name restoration is asserted below.)
-  "fact-check selected text": { question: "Check this", pageContext: null, includePageContext: false, factCheck: { enabled: true, selectedText: `${piiText} The company was founded in 1998 in Berlin.` } },
-  "fact-check whole page": { question: "Check this", pageContext: { ...pageContext, text: `${piiText} The company was founded in 1998 in Berlin and employs 500 people.` }, factCheck: { enabled: true, selectedText: "" } },
+  // Fact-check requests are NOT in this loop any more: since the user-requested
+  // change they deliberately SKIP the privacy filter - the claim, the question
+  // and the page text go to Tavily and the model exactly as written, because
+  // the real values are what is being verified (asserted in the dedicated
+  // block below). Every other request type stays filtered.
 };
 
 // Chat templates need strict alternation: one system, then user/assistant/user...
@@ -266,14 +266,13 @@ check("force research with no results continues to the model (no error)", r.fina
   // simplification the PR made; pinned here.
 tavilyReply = () => new Response(JSON.stringify({ results: [{ url: "https://e.com/a", title: "T", content: "evidence", score: 1 }] }), { status: 200 });
 
-// --- Fact-check requests are filtered like every other request (v1.10.164) ---
-// From v1.10.125 the question and the highlighted claim went out UNFILTERED:
-// redacting the claim made it unsearchable ("[NAME#1] won 6 championships"
-// finds nothing on Tavily), so any email, phone number, card number or API key
-// inside a highlighted passage reached Tavily and the model verbatim. Now the
-// claim is redacted like everything else; the one thing a fact check needs - a
-// searchable claim - is restored for the Tavily QUERY only, and only for
-// [NAME#n] placeholders (as for an explicit "search the web" question).
+// --- Fact-check requests SKIP the privacy filter entirely (user-requested) ---
+// From v1.10.125 to v1.10.163 the claim went out UNFILTERED; v1.10.164 filtered
+// it again (restoring only [NAME#n] for the Tavily query); now a fact-check
+// request bypasses the filter COMPLETELY: the real values are what is being
+// verified, a placeholder makes both the claim and its search useless, and the
+// user explicitly asked for this. Question, highlighted claim and page text go
+// to Tavily and the model exactly as written.
 {
   const pageEmail = "page.owner@example.com";
   r = await ask({
@@ -284,11 +283,15 @@ tavilyReply = () => new Response(JSON.stringify({ results: [{ url: "https://e.co
   const tavBody = r.sent.filter((s) => s.url.includes("tavily")).map((s) => s.body).join(" ");
   check("fact-check claim without PII still reaches Tavily as written", tavBody.includes("Michael Jordan") && !tavBody.includes("[NAME"), tavBody.slice(0, 120));
   check("fact-check claim without PII reaches the model as written", r.sent.some((s) => !s.url.includes("tavily") && s.body.includes("Michael Jordan")));
-  check("page context stays redacted during fact-check", r.sent.every((s) => !s.body.includes(pageEmail)) && r.sent.some((s) => s.body.includes("[EMAIL#")));
+  // (The system prompt itself contains the literal placeholder EXAMPLES
+  // "[EMAIL#1], [PHONE#2] or [NAME#3]", so a body-wide "[EMAIL#" check cannot
+  // work; the page text is what must arrive raw, and the Tavily body - which
+  // has no system prompt - must hold no placeholder at all.)
+  check("fact-check: page text reaches Tavily and the model UNFILTERED", r.sent.some((s) => s.body.includes(pageEmail)));
 }
 {
   // The user's selected claim holds an email, a phone number, a card and a key:
-  // none of them may reach Tavily or the model (they used to go out verbatim).
+  // they go out verbatim now - that is the point of the change.
   r = await ask({
     question: "Check this",
     pageContext: null, includePageContext: false,
@@ -296,14 +299,12 @@ tavilyReply = () => new Response(JSON.stringify({ results: [{ url: "https://e.co
   });
   const tavBody = r.sent.filter((s) => s.url.includes("tavily")).map((s) => s.body).join(" ");
   const leaks = PII.filter((p) => r.sent.some((s) => s.body.includes(p)));
-  check("fact-check selected text: no raw PII reaches Tavily or the model", r.final.type === "DONE" && leaks.length === 0, `final=${r.final.type} leaked=${leaks.join(" | ")}`);
-  check("fact-check selected text: the claim itself is still searched (PII replaced by placeholders)", tavBody.includes("founded in 1998 in Berlin") && /\[EMAIL#\d+\]/.test(tavBody), tavBody.slice(0, 160));
+  check("fact-check selected text: the claim reaches Tavily and the model AS WRITTEN", r.final.type === "DONE" && leaks.length === PII.length && tavBody.includes("founded in 1998 in Berlin"), `final=${r.final.type} raw=${leaks.length}/${PII.length}`);
+  check("fact-check selected text: no placeholder is sent to Tavily", !/\[[A-Z_]+#\d+\]/.test(tavBody), tavBody.slice(0, 160));
 }
 {
-  // The QUESTION that travels with a fact check is filtered as well (the
-  // context-menu Fact Check embeds the highlighted text in it, and the model
-  // prompt starts with it). The claim itself is clean here, so the request does
-  // reach the model - the question is the only place the PII could leak from.
+  // The QUESTION that travels with a fact check is unfiltered as well (the
+  // context-menu Fact Check embeds the highlighted text in it).
   r = await ask({
     question: `Fact-check this: ${piiText}`,
     pageContext: null, includePageContext: false,
@@ -311,11 +312,11 @@ tavilyReply = () => new Response(JSON.stringify({ results: [{ url: "https://e.co
   });
   const leaks = PII.filter((p) => r.sent.some((s) => s.body.includes(p)));
   check("fact-check question: the request reaches the model", r.final.type === "DONE" && r.sent.some((s) => !s.url.includes("tavily")), `final=${r.final.type}`);
-  check("fact-check question: no raw PII reaches Tavily or the model", leaks.length === 0, `leaked=${leaks.join(" | ")}`);
+  check("fact-check question: raw PII reaches Tavily and the model", leaks.length === PII.length, `raw=${leaks.length}/${PII.length}`);
 }
 {
-  // Names: a cued name in the highlighted claim is restored in the Tavily query
-  // so the claim stays searchable - and only there. The model sees the placeholder.
+  // Names: no restore step is needed any more - the claim is already raw, and
+  // the model sees the name too (it used to see [NAME#1]).
   r = await ask({
     question: "Check this",
     pageContext: null, includePageContext: false,
@@ -323,14 +324,13 @@ tavilyReply = () => new Response(JSON.stringify({ results: [{ url: "https://e.co
   });
   const tavBody = r.sent.filter((s) => s.url.includes("tavily")).map((s) => s.body).join(" ");
   const modelBodies = r.sent.filter((s) => !s.url.includes("tavily")).map((s) => s.body).join(" ");
-  check("fact-check highlighted claim: the Tavily query carries the restored name", tavBody.includes("Jane Doe") && !tavBody.includes("[NAME#"), tavBody.slice(0, 140));
-  check("fact-check highlighted claim: the model still sees the placeholder, not the name", !modelBodies.includes("Jane Doe") && modelBodies.includes("[NAME#1]"));
+  check("fact-check highlighted claim: the Tavily query carries the name", tavBody.includes("Jane Doe") && !tavBody.includes("[NAME#"), tavBody.slice(0, 140));
+  check("fact-check highlighted claim: the model sees the raw name (no per-request placeholder)", modelBodies.includes("Jane Doe") && !modelBodies.includes("[NAME#1]"), modelBodies.includes("[NAME#1]") ? "[NAME#1] present" : "name missing");
 }
 {
-  // The OTHER half of the split: WITHOUT a selection the UI sends "" and
-  // background mines candidate claims from the page text. That text is the
-  // PAGE's, so it stays FILTERED - the Tavily query may carry placeholder noise
-  // ([SIN#1], [PHONE#1], [NAME#1]) but never raw page PII, and no name is restored.
+  // WITHOUT a selection the UI sends "" and background mines candidate claims
+  // from the page text. That text is the PAGE's - and it now also goes out
+  // unfiltered for the same reason: the claims must be verifiable.
   r = await ask({
     question: "Check this",
     pageContext: { tabId: 1, title: "P", url: "https://e.com/p", text: `${piiText} My name is Jane Doe and I founded the company in 1998 in Berlin with 500 people.` },
@@ -339,8 +339,22 @@ tavilyReply = () => new Response(JSON.stringify({ results: [{ url: "https://e.co
   const tavily = r.sent.filter((s) => s.url.includes("tavily"));
   const tavBody = tavily.map((s) => s.body).join(" ");
   check("fact-check without a selection: Tavily is queried", tavily.length > 0, `final=${r.final.type}`);
-  check("fact-check without a selection: Tavily sees no raw page PII", !tavBody.includes("jane.doe@example.com") && !tavBody.includes("4111 1111"), tavBody.slice(0, 140));
-  check("fact-check without a selection: no name is restored for page-mined claims", !tavBody.includes("Jane Doe"), tavBody.slice(0, 140));
+  check("fact-check without a selection: page-mined claims go out UNFILTERED", tavBody.includes("jane.doe@example.com") && tavBody.includes("Jane Doe"), tavBody.slice(0, 140));
+}
+{
+  // Control: an ORDINARY question with the same PII (no factCheck) is still
+  // filtered - the skip is bound to factCheck.enabled, not to something else.
+  r = await ask({ question: `Tell me about ${piiText}`, pageContext: null, includePageContext: false, noWebResearch: true });
+  const leaks = PII.filter((p) => r.sent.some((s) => s.body.includes(p)));
+  const placeholders = r.sent.some((s) => /\[[A-Z_]+#\d+\]/.test(s.body));
+  check("control: an ordinary request is still filtered", r.final.type === "DONE" && leaks.length === 0 && placeholders, `leaked=${leaks.join(" | ")}`);
+  // No PII_MAP is sent for an unfiltered request (there is nothing to restore).
+  r = await ask({
+    question: "Check this",
+    pageContext: null, includePageContext: false,
+    factCheck: { enabled: true, selectedText: "My name is Jane Doe." },
+  });
+  check("fact-check: no PII_MAP message is sent", r.piiMaps.length === 0, JSON.stringify(r.piiMaps));
 }
 
 // --- Web-research queries carry real names, the model input stays redacted --

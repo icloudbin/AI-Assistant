@@ -23,8 +23,11 @@
 //      match any specific library's exact scoring. It only ever replaces
 //      step 4 below, never steps 1-2, and falls through to step 4 whenever
 //      it isn't confident it actually found an article.
-//   4. Plain document.body.innerText, sliced to the character limit - the
-//      original fallback, unchanged, used whenever nothing above matches.
+//   4. The live tree walked read-only (readVisibleText: hidden/noise subtrees
+//      skipped, OPEN shadow roots and slot assignments included), cut at the
+//      character limit - used whenever nothing above matches. (This used to be
+//      a plain document.body.innerText read; that never crossed a shadow
+//      boundary, and shadow-rendered pages came back empty.)
 //
 // This file is no longer registered in manifest.json content_scripts; it is
 // injected on demand from sidepanel.js via chrome.scripting.executeScript
@@ -335,7 +338,7 @@ function readerModeProseLength(el) {
   if (cached !== undefined) return cached;
   let length = 0;
   const walk = (node, inLink, depth) => {
-    for (let c = node.firstChild; c; c = c.nextSibling) {
+    for (const c of composedChildren(node)) {
       if (c.nodeType === 3) {
         if (!inLink) length += c.nodeValue.trim().length;
       } else if (c.nodeType === 1 && depth < EXTRACT_MAX_DEPTH && !VISIBLE_TEXT_SKIP_TAGS.has(c.localName)) {
@@ -410,7 +413,7 @@ const EXTRACT_MAX_DEPTH = 600;
 function textContentWithoutNoise(root) {
   let text = '';
   const walk = (node, depth) => {
-    for (let c = node.firstChild; c; c = c.nextSibling) {
+    for (const c of composedChildren(node)) {
       if (c.nodeType === 3) text += c.nodeValue;
       else if (c.nodeType === 1 && depth < EXTRACT_MAX_DEPTH && !readerModeIsNoise(c)) walk(c, depth + 1);
     }
@@ -424,6 +427,32 @@ const VISIBLE_TEXT_SKIP_TAGS = new Set([
   'script', 'style', 'noscript', 'template', 'head', 'title', 'meta', 'link',
   'canvas', 'object', 'embed', 'video', 'audio', 'iframe', 'svg', 'textarea',
 ]);
+
+// The children a READER sees, not the children the DOM tree exposes: a shadow
+// host renders its SHADOW tree (its light-DOM children appear only where a
+// <slot> assigns them, and a slot with nothing assigned shows its fallback
+// content). Walking childNodes alone therefore sees NOTHING on a
+// shadow-rendered page (Reddit shreddit, most web-component sites): the walk
+// returned empty text and every capture of such a page failed. document.body
+// .innerText does not cross the boundary either - probed in Chromium: a page
+// whose whole article sits in an open shadow root has an EMPTY
+// body.innerText, while the shadow tree's textContent has it all.
+// A CLOSED shadow root is unreachable by design (element.shadowRoot is null);
+// its host keeps whatever light-DOM text it has, exactly as before.
+function composedChildren(el) {
+  if (el.localName === 'slot') {
+    // assignedNodes({ flatten: true }) follows nested slots to the real nodes
+    // (assignedNodes() alone stops at an intermediate slot). Empty result =
+    // nothing was assigned, so the fallback children are what renders.
+    try {
+      const assigned = el.assignedNodes ? el.assignedNodes({ flatten: true }) : null;
+      if (assigned && assigned.length) return assigned;
+    } catch (err) { /* fall through to the fallback content */ }
+    return el.childNodes;
+  }
+  if (el.shadowRoot) return el.shadowRoot.childNodes;
+  return el.childNodes;
+}
 
 // Read-only stand-in for element.innerText on a noise-stripped copy. Walks the
 // live tree and emulates the parts of innerText that matter for reading:
@@ -445,6 +474,11 @@ function readVisibleText(root, { filterNoise = true, skipElements = null } = {})
 
   const isDefinitelyHidden = (el) => {
     if (el.hasAttribute?.('hidden') || el.style?.display === 'none') return true;
+    // A <slot> has no box of its own (display: contents, 0x0), so it always
+    // looks hidden - while the content it renders (the assigned light-DOM
+    // nodes, or the fallback children) is very much visible. Judge those
+    // nodes, never the slot element itself.
+    if (el.localName === 'slot') return false;
     if (typeof el.checkVisibility === 'function') {
       try {
         if (!el.checkVisibility({ checkOpacity: false, checkVisibilityCSS: false })) return true;
@@ -461,7 +495,10 @@ function readVisibleText(root, { filterNoise = true, skipElements = null } = {})
 
   const walk = (el, depth) => {
     if (skipElements?.has(el)) return;
-    if (isDefinitelyHidden(el)) return;
+    // A shadow host renders its shadow tree: its own inline box is not what is
+    // on screen, so a host whose shadow root exists is walked through it
+    // (composedChildren) instead of being pruned on its own geometry.
+    if (!el.shadowRoot && isDefinitelyHidden(el)) return;
     const style = getComputedStyle(el);
     const display = style.display;
     if (display === 'none') return;
@@ -475,7 +512,7 @@ function readVisibleText(root, { filterNoise = true, skipElements = null } = {})
     const closedDetails = el.localName === 'details' && !el.open;
 
     if (isBlock && visible) pushBreak(breakCount);
-    for (let c = el.firstChild; c; c = c.nextSibling) {
+    for (const c of composedChildren(el)) {
       if (c.nodeType === 3) {
         if (!visible || closedDetails) continue;
         let text = c.nodeValue;
@@ -560,7 +597,7 @@ function readerModeMeasure(root) {
   const walk = (node, inLink, depth) => {
     if (budgetHit) return '';
     let own = '';
-    for (let c = node.firstChild; c; c = c.nextSibling) {
+    for (const c of composedChildren(node)) {
       if (c.nodeType === 3) {
         own += c.nodeValue;
       } else if (c.nodeType === 1 && depth < EXTRACT_MAX_DEPTH && !readerModeIsNoise(c)) {
@@ -1090,7 +1127,7 @@ function mdInlineList(nodes, pre, depth = 0) {
       if (src) out += `![${(c.getAttribute('alt') || '').replace(/[\[\]\n]/g, ' ').trim()}](${src})`;
       continue;
     }
-    const inner = mdInlineList(Array.from(c.childNodes), pre, depth + 1);
+    const inner = mdInlineList(Array.from(composedChildren(c)), pre, depth + 1);
     if (tag === 'strong' || tag === 'b') out += mdWrap(inner, '**');
     else if (tag === 'em' || tag === 'i') out += mdWrap(inner, '*');
     else if (tag === 'del' || tag === 's' || tag === 'strike') out += mdWrap(inner, '~~');
@@ -1124,7 +1161,7 @@ function mdTable(el) {
   for (const tr of el.querySelectorAll(':scope > thead > tr, :scope > tbody > tr, :scope > tfoot > tr, :scope > tr')) {
     const cells = Array.from(tr.children)
       .filter((cell) => cell.localName === 'td' || cell.localName === 'th')
-      .map((cell) => mdInlineList(Array.from(cell.childNodes), false).replace(/\s+/g, ' ').replace(/\|/g, '\\|').trim());
+      .map((cell) => mdInlineList(Array.from(composedChildren(cell)), false).replace(/\s+/g, ' ').replace(/\|/g, '\\|').trim());
     if (cells.length) rows.push(cells);
   }
   if (!rows.length) return '';
@@ -1191,7 +1228,7 @@ function mdBlocksOf(root, depth = 0) {
     if (text) blocks.push(text);
   };
   const visit = (parent, level) => {
-    for (const c of Array.from(parent.childNodes)) {
+    for (const c of Array.from(composedChildren(parent))) {
       if (c.nodeType === 3) { run.push(c); continue; }
       if (c.nodeType !== 1 || mdSkip(c)) continue;
       const tag = c.localName;
@@ -1203,7 +1240,7 @@ function mdBlocksOf(root, depth = 0) {
       }
       if (/^h[1-6]$/.test(tag)) {
         flush();
-        const text = mdInlineList(Array.from(c.childNodes), false, level + 1).replace(/\s+/g, ' ').trim();
+        const text = mdInlineList(Array.from(composedChildren(c)), false, level + 1).replace(/\s+/g, ' ').trim();
         if (text) blocks.push(`${'#'.repeat(Number(tag[1]))} ${text}`);
       } else if (tag === 'ul' || tag === 'ol') {
         flush();

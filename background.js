@@ -551,25 +551,30 @@ chrome.runtime.onConnect.addListener((port) => {
         // Unreadable storage: no custom prompt for this request.
       }
       let piiSession = null;
+      // A Fact Check is the one request that does NOT go through the privacy
+      // filter. It verifies public claims, and the real values ARE the claim:
+      // "[NAME#1] won 6 championships" and "[ADDRESS] opened in 1998" can be
+      // neither searched for nor judged, so the highlighted text, the claims
+      // mined from the page, the page text sent with the request, the question
+      // and the web evidence all go to Tavily and the model as written. (Until
+      // v1.10.164 the claim went out unfiltered by design; it was then filtered
+      // with only the names restored for the Tavily query, which still blinded
+      // every other value the claim depends on.) Every other request type is
+      // filtered exactly as before.
+      const skipsPrivacyFilter = factCheck?.enabled === true;
       try {
-        const piiSetting = await chrome.storage.local.get(PII_FILTER_STORAGE_KEY);
-        if (piiSetting[PII_FILTER_STORAGE_KEY] !== false) {
-          piiSession = createRedactionSession();
-          // One choke point for every outbound text field, including
-          // factCheck.selectedText (sent to Tavily and the model). The generic
-          // redaction covers fields added to the payload later as well; image
-          // data is left untouched (see NON_TEXT_KEYS in pii-filter.js).
-          const redactedPayload = redactOutbound({ ...msg.payload, attachments, customPrompt }, piiSession);
-          ({ question, pageContext, history, translateSource, factCheck, attachments, customPrompt } = redactedPayload);
-          // A fact-check request is filtered like every other one: the selected
-          // claim and the question that carries it used to be swapped back to
-          // their raw originals here, which sent any email, phone number, card
-          // number or API key inside a highlighted passage to Tavily and the
-          // model. The one thing a fact check needs - a searchable claim
-          // ("[NAME#1] won 6 championships" finds nothing) - is handled where
-          // the search query is built: runTavilyFactCheckResearch restores
-          // [NAME#n] placeholders, and only those, for the highlighted claim's
-          // Tavily query, exactly like an explicit "search the web" question.
+        if (!skipsPrivacyFilter) {
+          const piiSetting = await chrome.storage.local.get(PII_FILTER_STORAGE_KEY);
+          if (piiSetting[PII_FILTER_STORAGE_KEY] !== false) {
+            piiSession = createRedactionSession();
+            // One choke point for every outbound text field, including
+            // attachments and the question. The generic redaction covers
+            // fields added to the payload later as well; image data is left
+            // untouched (see NON_TEXT_KEYS in pii-filter.js). A Fact Check
+            // request never reaches this line (skipsPrivacyFilter above).
+            const redactedPayload = redactOutbound({ ...msg.payload, attachments, customPrompt }, piiSession);
+            ({ question, pageContext, history, translateSource, attachments, customPrompt } = redactedPayload);
+          }
         }
       } catch (err) {
         console.warn("[AI Assistant] privacy filter failed", err);
@@ -1630,17 +1635,12 @@ async function runTavilyFactCheckResearch({ question, pageContext, ctx, selected
   // default), so older articles were effectively unsearchable. Fact checks
   // need the best matching sources regardless of age: use "general".
   const topic = "general";
-  // The claim has been through the privacy filter like everything else. For a
-  // claim the user HIGHLIGHTED (and asked to have checked) the Tavily query -
-  // and only the query - gets its [NAME#n] placeholders back: "[NAME#1] won 6
-  // championships" finds nothing, and this is a lookup they asked for, as with
-  // an explicit "search the web" question. Every other placeholder stays, and
-  // the claim shown to the model (CLAIM: below) stays in placeholder form. Claims
-  // mined from the page text (no highlight) are the PAGE's, not the user's own
-  // words, so no name is restored for them.
-  const searchQueryFor = (claim) => (selectedText ? restoreNamePlaceholders(claim, ctx.piiSession) : claim);
+  // The claim is NOT filtered: a Fact Check request skips the privacy filter
+  // (see the ASK handler), so the highlighted text and the claims mined from
+  // the page carry their real names, dates and places into the Tavily query -
+  // a search about a public fact is useless with them blinded.
   const settled = await Promise.allSettled(
-    claims.map((claim) => tavilySearch(searchQueryFor(claim), apiKey, ctx.signal, topic))
+    claims.map((claim) => tavilySearch(claim, apiKey, ctx.signal, topic))
   );
   const evidence = [];
   let firstSearchError = null;

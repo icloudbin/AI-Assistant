@@ -10,14 +10,17 @@
 // (e.g. "Name:", "My name is", "Dear", "姓名", "我叫", email display names).
 // It is a safety net, not a guarantee.
 //
-// One deliberate exception (needed for search to work): the Tavily query of a
-// web search the user EXPLICITLY asked for ("search the web ...") - and of a
-// Fact Check of text they highlighted - carries real names
-// (restoreNamePlaceholders): a search for a public fact is useless with the
-// name blinded. The AI provider still sees placeholders. An AUTOMATIC lookup
-// never restores a name - it is skipped when the question holds a name
-// placeholder. Every other field, and every other kind of PII (a fact-check
-// claim included), stays redacted.
+// One deliberate exception (user-set): a FACT CHECK request skips this filter
+// ENTIRELY. It verifies public claims, and the real values ARE the claim - a
+// placeholder like [NAME#1] or [ADDRESS] can be neither searched for nor
+// judged - so the question, the highlighted claim and the page text go to
+// Tavily and the AI provider unfiltered (see the ASK handler in background.js,
+// skipsPrivacyFilter). Name restoration (restoreNamePlaceholders) remains for
+// the other search path: a web search the user EXPLICITLY asked for carries
+// real names in its query ("search the web ..."), because a search about a
+// public fact is useless with the name blinded. An AUTOMATIC lookup never
+// restores a name - it is skipped when the question holds a name placeholder.
+// Every other request type filters every field.
 
 import { parseIPv6 } from "../url-safety.js";
 
@@ -150,6 +153,20 @@ const CN_ORG_WORDS = [
   "中心", "政府", "法院", "检察院", "派出所",
 ];
 const CN_ORG_RE = new RegExp(`(?:${CN_ORG_WORDS.join("|")})$|^[一-龥]{3,}[部局厅处院馆厂店]$`);
+// A run of Han characters after a person label that reads as a SENTENCE about
+// someone ("客户：张三任职于华为公司") used to be exempted WHOLE by the
+// organization rule whenever it happened to end in an organization word - the
+// person's name leaked verbatim. These markers give a sentence away: multi-
+// character verbs and prepositions that never occur inside an organization
+// name, plus the single-character ones (于 在 去 往 至 了) only when a Han
+// character precedes them, so an organization or a name whose FIRST character
+// is one of them ("于氏集团") keeps its old treatment.
+const CN_PROSE_RE = /任职|毕业|就读|曾任|担任|现任|供职|就职|加入|离开|来自|调入|调往|调至|调到|进修|报名|[\u4e00-\u9fa5](?:于|在|去|往|至|了)/;
+// First-character class of a Han value after a Chinese/Japanese person label
+// (see the two label rules below): a value that does not start with one of
+// these characters went through the Latin branch instead.
+const CJK_VALUE_START_RE = /^[一-龥·]/u;
+const JAPANESE_VALUE_RE = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー々]/u;
 // A person's name is never longer than this (with its middle dot); a longer run
 // after the label is a phrase, and only its first CN_NAME_MAX characters are taken.
 const CN_NAME_MAX = 5;
@@ -595,17 +612,27 @@ const RULES = [
   [new RegExp(`(\\b(?:[Nn]om|[Pp]rénom|[Nn]ombre|[Aa]pellidos?|[Cc]ontacto|[Dd]estinataire|[Dd]estinatario|[Rr]emitente|[Ee]xpéditeur)\\s*[:=]\\s*)(${NAME_SEQ})`, "gu"), (m, head, seq, offset, whole) => (
     splitNameSeq(seq) && !isCodeValue(head, seq, whole, offset + m.length) ? `${head}[NAME]` : m
   )],
-  [/((?:氏名|名前|お名前|ご担当者|担当者)\s*[:：]\s*)[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー々]{2,8}/gu, "$1[NAME]"],
+  [new RegExp(`((?:氏名|名前|お名前|ご担当者|担当者)\\s*[:：]\\s*)([\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}ー々]{2,8}|${NAME_SEQ})`, "gu"), (m, head, value) => (
+    JAPANESE_VALUE_RE.test(value) || splitNameSeq(value) ? `${head}[NAME]` : m
+  )],
   [new RegExp(`(\\b(?:Dear|Hi|Hello|Hey|Regards,|Sincerely,|Best,|Thanks,|Cheers,)\\s+)(${NAME_SEQ_SHORT})`, "gu"), (m, cue, name) => (isGenericTarget(name.split(/\s+/)[0]) ? m : `${cue}[NAME]`)],
   [new RegExp(`(\\b(?:Mr|Mrs|Ms|Miss|Dr|Prof)\\.?\\s+)(${NAME_SEQ})`, "gu"), (m, title, name) => (
     TITLE_BRAND_WORDS.has(name.split(/\s+/)[0].toLowerCase()) ? m : `${title}[NAME]`
   )],
   // The whole run is read (up to 40 characters) so that an organisation can be
   // told from a name; for anything else exactly the first CN_NAME_MAX characters
-  // are replaced, as before.
-  [/((?:姓名|名字|联系人|收件人|寄件人|持卡人|客户|申请人|患者|用户名)\s*[:：]\s*)([一-龥·]{2,40})/g, (m, head, run) => (
-    CN_ORG_RE.test(run) ? m : `${head}[NAME]${run.slice(CN_NAME_MAX)}`
-  )],
+  // are replaced, as before. A LATIN value after the same labels
+  // ("联系人：Zhang San") is a name too - the English label rule needs an English
+  // label word, so a transliterated name went out verbatim; the same
+  // splitNameSeq person test applies (generic roles, organization suffixes stay).
+  // And a run that is a SENTENCE about a person ("客户：张三任职于华为公司") is
+  // redacted even though it ends in an organization word: CN_PROSE_RE carries the
+  // markers that give the sentence away (CN_ORG_RE alone exempted it whole).
+  [new RegExp(`((?:姓名|名字|联系人|收件人|寄件人|持卡人|客户|申请人|患者|用户名)\\s*[:：]\\s*)([一-龥·]{2,40}|${NAME_SEQ})`, "gu"), (m, head, run) => {
+    if (!CJK_VALUE_START_RE.test(run)) return splitNameSeq(run) ? `${head}[NAME]` : m;
+    if (CN_ORG_RE.test(run) && !CN_PROSE_RE.test(run)) return m;
+    return `${head}[NAME]${run.slice(CN_NAME_MAX)}`;
+  }],
   [/((?:我叫|我的名字是|本人)\s*)[一-龥·]{2,4}/g, "$1[NAME]"],
   [new RegExp(`[${CN_SURNAMES}][一-龥]?(?=先生|女士|小姐)`, "g"), "[NAME]"],
   [new RegExp(`[${CN_SURNAMES}](?=老师|经理|总监|医生|教授|博士)`, "g"), "[NAME]"],

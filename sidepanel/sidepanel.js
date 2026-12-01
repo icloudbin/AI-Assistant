@@ -3858,13 +3858,14 @@ chatForm.addEventListener("submit", handleSubmit);
 // Quick actions always operate on the page that is active at the moment the
 // button is clicked: they are explicit actions on that page and read it
 // whatever the "Read current page" checkbox says.
-// The page's current selection as Markdown ("" when nothing is selected or the
-// page is unreachable). Used by the Fact Check quick action: the claim is the
-// user's own highlighted text. It is read raw here, but the background worker's
-// privacy filter redacts it like every other field before anything is sent;
-// only [NAME#n] placeholders are restored, in its Tavily query (privacy-policy.md,
-// pii-filter.js header). It cannot be derived from the page text, which is
-// redacted in its entirety and has no notion of what the user highlighted.
+  // The page's current selection as Markdown ("" when nothing is selected or the
+  // page is unreachable). Used by the Fact Check quick action: the claim is the
+  // user's own highlighted text. It is read raw here and sent as it is - a
+  // fact-check request deliberately skips the privacy filter in the background
+  // worker (see skipsPrivacyFilter in background.js): the real values ARE the
+  // claim, and a placeholder could be neither searched for nor judged. It
+  // cannot be derived from the page text, which has no notion of what the user
+  // highlighted.
 // Same messaging as getActivePageContext: top frame only, one
 // content-script re-injection when none is reachable, bounded timeout. Any
 // failure returns "", so Fact Check falls back to claims from the (redacted)

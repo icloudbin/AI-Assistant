@@ -524,6 +524,76 @@ assert.deepEqual(browserPreferred, { text: "One\n\nTwo", format: "text", truncat
   // null as the whole options argument is as good as none.
   assert.equal(echoOf("你好世界", null).missing, 1, "null options: a Chinese echo is a missing line");
 
+  // ---- a zh echo must also be in the right VARIANT (v1.10.185) ----
+  // A Simplified-Chinese translation that comes back in Traditional script (or
+  // the reverse) has not been translated as asked: the model echoed a
+  // Traditional source line into a zh-CN translation and it counted as done.
+  // The variant is decided by DISTINCT diagnostic characters (from Unihan's
+  // kSimplifiedVariant/kTraditionalVariant, core set): a winner needs at least
+  // 3 and a lead of 2, so the characters both variants write the same way
+  // (台 面 后 里 ...) and short lines never misclassify - "unknown" is
+  // accepted exactly as before the gate existed.
+  {
+    const wrongVariant = [
+      ["zh-CN", "請仔細閱讀使用說明。"],
+      ["zh-CN", "歡迎來到產品頁面。"],
+      ["zh-CN", "這是一個測試頁面，請點擊這裡。"],
+      ["zh-TW", "欢迎来到产品页面。"],
+      ["zh-TW", "这是一个简体中文句子，包含了常用汉字。"],
+      ["zh-Hans", "請仔細閱讀使用說明。"],
+      ["zh-Hant", "欢迎来到产品页面。"],
+    ];
+    for (const [targetLanguage, line] of wrongVariant) {
+      const lt = echoOf(line, { targetLanguage });
+      assert.equal(lt.missing, 1, `${targetLanguage} ${JSON.stringify(line)}: the echo is in the OTHER variant, so a miss`);
+      assert.equal(lt.translated, 0, `${targetLanguage} ${JSON.stringify(line)}: not counted as done`);
+    }
+    const rightVariant = [
+      ["zh-CN", "欢迎来到产品页面。"],
+      ["zh-TW", "請仔細閱讀使用說明。"],
+      ["zh-Hans", "这是一个简体中文句子，包含了常用汉字。"],
+      // A single diagnostic character is "unknown": never misclassifies.
+      ["zh-Hant", "歡迎使用 GitHub"],
+      // Shared characters only.
+      ["zh-CN", "你好世界"],
+      // Two diagnostics: still unknown (the both-variant characters 台面后里
+      // carry one or two S-table entries), accepted exactly as before.
+      ["zh-CN", "使用 React 18 构建"],
+      ["zh-CN", "GitHub 是一个代码托管平台"],
+    ];
+    for (const [targetLanguage, line] of rightVariant) {
+      const lt = echoOf(line, { targetLanguage });
+      assert.equal(lt.missing, 0, `${targetLanguage} ${JSON.stringify(line)}: same variant (or unknown), not a miss`);
+      assert.equal(lt.translated, 1, `${targetLanguage} ${JSON.stringify(line)}: counted as done`);
+    }
+  }
+
+  // ---- a Latin QUESTION/INSTRUCTION frame around a CJK term is a miss ----
+  // The per-piece word cap accepted "What does 营业时间 mean?" (2 + 1 words
+  // around the term): an untranslated English question about a Chinese word
+  // looked like "already in the target language". A leading Latin run that
+  // opens with a frame word (what/how/please/do/...) or a line that ends in
+  // sentence punctuation carrying 2+ Latin words is prose, not a name.
+  {
+    const latinFrames = [
+      ["zh-CN", "What does 营业时间 mean?"],
+      ["zh-CN", "What does 营业时间 mean"],
+      ["zh-CN", "Please read 营业时间 carefully."],
+      ["zh-CN", "How do I use 微信 Pay?"],
+    ];
+    for (const [targetLanguage, line] of latinFrames) {
+      const lt = echoOf(line, { targetLanguage });
+      assert.equal(lt.missing, 1, `${targetLanguage} ${JSON.stringify(line)}: a Latin frame around the CJK term is prose, a miss`);
+      assert.equal(lt.translated, 0, `${targetLanguage} ${JSON.stringify(line)}: not counted as done`);
+    }
+    // The quoted-phrase shape stays accepted: the CJK carries the sentence and
+    // the Latin piece is a name/phrase inside it.
+    for (const line of ["他说 Hello world 然后走了", "详见 README.", "使用 React 18 构建"]) {
+      const lt = echoOf(line, { targetLanguage: "zh-CN" });
+      assert.equal(lt.missing, 0, `zh-CN ${JSON.stringify(line)}: a quoted phrase / name inside Chinese prose is not a frame`);
+    }
+  }
+
   // A whole bilingual page into Chinese: the model translates the English lines
   // and leaves the Chinese ones alone. With the target nothing is missing; without
   // it the two Chinese lines are (the old behaviour, now only the default).

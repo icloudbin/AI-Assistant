@@ -416,8 +416,20 @@ export function resolveContextEpoch(history, currentPageContext) {
   // The current message is not tagged yet, so only search the prior turns for
   // the start of this epoch. If none exists this is a new epoch and the request
   // starts at the current message (no earlier history).
+  //
+  // The scan runs BACKWARD from the tail and takes the LATEST CONTIGUOUS run of
+  // the epoch, not its first occurrence anywhere: a stale second panel can
+  // re-tag an OLD epoch (its copy predates the other window's page change, so
+  // it saw "same page" and reused the old epoch id), which leaves the stored
+  // history as [P(E1), Q(E2), P'(E1)]. A forward scan locks onto the first run
+  // and the request window then crosses Q(E2) - the OTHER page's turns go out
+  // as context for a P question. Extending backward while the epoch matches
+  // and stopping at the first different epoch keeps both the normal
+  // single-run case (the whole run from its first turn) and the interleaved
+  // stale-copy case (only the latest run) correct.
   let start = Math.max(0, list.length - 1);
-  for (let i = 0; i < prior.length; i++) {
+  let inRun = false;
+  for (let i = prior.length - 1; i >= 0; i--) {
     const message = prior[i];
     if (!message || message.role !== "user") continue;
     const messageEpoch = derivedByIndex
@@ -425,7 +437,9 @@ export function resolveContextEpoch(history, currentPageContext) {
       : (Number.isInteger(message.contextEpoch) ? message.contextEpoch : 0);
     if (messageEpoch === epoch) {
       start = i;
-      break;
+      inRun = true;
+    } else if (inRun) {
+      break; // the run of the current epoch ends here
     }
   }
   return { epoch, changed, previousPage, start };

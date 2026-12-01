@@ -14,6 +14,39 @@
 // The result always has exactly the same line layout as the source.
 
 import { cutAtCodePointBoundary } from "./models.js";
+// ---- which Chinese VARIANT an echo is written in ------------------------------
+// A Simplified-Chinese translation that comes back in Traditional script (or
+// the reverse) has not been translated as asked: a Traditional source line
+// echoed into a zh-CN translation used to count as done (kanjiOnlyMax is
+// infinite for zh, and both variants are p{Script=Han}). The variant is
+// decided by DISTINCT diagnostic characters: a character is simplified-only
+// when Unihan (18.0.0) maps a traditional character to it and it never maps
+// anywhere itself (kSimplifiedVariant/kTraditionalVariant; self-mappings like
+// 这 -> 这 這 ignored), traditional-only the other way round, filtered to the
+// kIICore commonly-used core set. Characters both variants write the same way
+// (台 面 后 里 ...) sit in neither table, and a short line or a tie is
+// "unknown": decided only when one side has >= 3 distinct diagnostics AND
+// leads by >= 2, so noise characters can never misclassify on their own.
+// Generated from Unihan.zip; regenerate with the probes in
+// C:/Work/tmp/unihan-variants/ if the tables are ever refreshed.
+const ZH_SIMPLIFIED_ONLY = new Set("㧟㭎䜣万与丑专业丛东丝丢两严丧个丰临为丽举么义乌乐乔习乡书买乱了争于亏云亚产亩亲亵亿仅仆从仑仓仪们价众优伙会伞伟传伤伥伦伪伫体余佣侠侣侥侦侧侨侩侪侬俣俦俨俩俪俭借债倾偻偿傥傧储傩儿克兑兖党兰关兴兹养兽内冈册写军农冬冯冲决况冻净准凉减凑凛几凤凭凯出击凿刍划刘则刚创删别刮制刹刽刿剂剐剑剥剧劝办务劢动励劲劳势勋匀匮区医千华协单卖卜卢卤卫却卷厂厅历厉压厌厕厘厢厦厨厩厮县叁参叆双发变叙叠只台叶号叹叽吁合同后向吓吕吗吨听启吴呐呓呕呗员呛呜咏咙咛咝咤咸响哑哒哔哗哝哟唠唢唤啧啬啭啮啰啸喷喽嗫嗳嘘嘤嘱噜嚣回团园困囱围囵国图圆圣场坂坏块坚坛坜坝坞坟坠垄垅垒垦垩垫垭埙埚堑堕墙壮声壳壶处备复够头夸夹夺奁奂奋奖奥奨奸妆妇妈妩妪妫姗姜姹娄娅娆娇娈娱娲娴婴婵婶媪嫒嫔孙学孪宁宝实宠审宪宫家宽宾寝对寻导寿将尔尘尝尧尴尸尽层屉届属屡屿岁岂岖岗岘岚岛岭岿峄峡峥峦崂崃崭嵘嵝巅巩币帅师帏帐帘帜带帧帮帱帼幂干并广庄庆庐库应庙庞废开异弃弑张弥弯弹强归当录彝彦彻征径徕御忆忏志忧忾怀态怂怅怆怜总怼恋恒恳恶恸恺恻恼恽悦悬悭悯惊惧惨惩惫惬惭惮惯愠愤愿慑懑懒戆戏战戯户才扑执扩扪扫扬扰折抚抛抠抡抢护报担拟拢拣拥拦拧拨择挂挙挚挛挝挞挟挠挡挣挤挥挽捞损捡换捣据掳掴掷掸掺揽揾揿搀搁搂搅携摄摆摇摈摊撑撵撷擞攒敌敛数斋斓斗斩断旋无旧时旷旸昙昼显晋晒晓晔晕晖暂暧曲术朱朴机杀杂权杆条来杨杰松板极构枞枢枣枪枫枭柜柠栅标栈栉栋栌栎栏树栖栗样栾桠桢档桥桦桧桨桩梦梼检棂椁椟椭楼榄榈榉槛槟横樱橱橹檩欢欧歼殇残殒殓殚殡殴毁毕毙毡气氢氩汇汉汤汹沄沈沟没沣沤沥沦沧沩沪泞注泪泸泻泼泽泾洁洒洼浅浆浇浈浊测浍济浏浑浒浓浔涂涛涝涞涟涡涢涣涤润涧涨涩淀渊渍渎渐渑渔渗温湾湿溃溅溇滚滞滟满滢滤滥滦滨滩漓潇潋潍潜潴澜濑濒灏灭灯灵灶灾灿炀炉炜点炼炽烁烂烃烛烟烦烧烨烩烫烬热焕焖焘爱爷牍牦牵牺犊状犷犹狈狞独狭狮狰狱狲猎猕猡猪猫猬献獭玑玙玚玛玮环现玺珐珑珰珲琏琐琼瑶璎瓒瓯电画畅畴疖疗疟疡疮疯疱疴症痈痉痒痨痪痫瘘瘪瘫瘾癞癣癫皑皱盏盐监盖盗盘眬着睁睐睑瞒瞩矫矶矾矿砀码砖砚砺砻砾础硕硚确硷碍碛礼祢祯祷祸禀禄禅离秃秆秋种积称秽税稣稳穑穷窃窍窑窜窝窥窦竖竞笃笋笔笺笼筑筚筛筝筹签简箩箪箫篓篮篱籁籴类粤粪粮系紧累纠红纣纤纥约级纨纪纫纬纭纯纰纱纲纳纵纶纷纸纹纺纽线绀练组绅细织终绉绊绌绍绎经绑绒结绕绘给绚绛络绝绞统绢绣绥绦继绩绪绫续绮绯绰绳维绵绶绷绸绺综绽绾绿缀缂缄缅缆缇缈缉缎缓缔缕编缘缙缚缛缜缝缠缢缤缥缦缨缩缪缫缭缮缰缲缴罂网罗罚罢罴羁羟翘翚耸耻聂聋职联聩聪肃肠肤肮肴肾肿胀胁胆胜胡胧胫胶脉脍脏脐脑脓脔脚脱脸腊腭腻腾膑臜致舆舍舰舱艰艳艺节芜芦芸苇苋苌苍苎苏苹范茎茏茔茕茧荆荐荚荜荞荟荠荡荣荤荥荦荧荨荩荪荫药莅莱莲莳莴获莹莺莼萝萤营萦萧萨葱蒋蒌蓝蓟蓦蔑蔷蔺蔼蕲蕴薮藓蘖虏虑虚虫虬虽虾蚀蚁蚂蚕蛊蛎蛮蛰蛲蜕蜗蜡蝇蝈蝉蝼螨螭衅衔补表衬衮袄袅袜袭装裆裤褛褴褵见观规觅视览觉觊觋觎觐觑觞触誉誊计订讣认讥讧讨让讪讫训议讯记讲讳讴讶讷许讹论讼讽设访诀证诂诃评诅识诈诉诊诋诌词诏译诒诔试诗诘诙诚诛话诞诟诠诡询诣诤该详诧诩诫诬语诮误诰诱诲诳说诵请诸诺读诽课诿谀谁调谄谅谆谈谊谋谌谍谎谏谐谑谒谓谔谕谗谙谚谛谜谟谠谡谢谣谤谥谦谧谨谩谬谭谮谯谰谱谲谴谶谷贝贞负贡财责贤败账货质贩贪贫贬购贮贯贰贱贲贴贵贷贸费贺贻贼贽贾贿赀赁赂赃资赅赈赉赊赋赌赎赏赐赓赔赖赘赚赛赜赝赞赟赠赡赢赣赵赶趋趸跃跄践跷跹跻踊踌踪踯蹑蹒蹰蹿躏躯车轧轨轩轫转轭轮软轰轱轴轶轸轹轻轼载轿较辄辅辆辇辈辉辊辍辎辐辑输辔辕辖辗辘辙辞辟辩辫边辽达迁过迈运还这进远违连迟迩迳迹适选逊递逻遗遥邓邝邬邮邹邺邻郁郏郐郑郓郦郧郸酝酱酽酿采释里鉴銮錾针钉钊钍钎钏钒钓钗钙钛钝钞钟钠钡钢钣钥钦钧钨钩钮钰钱钳钴钵钹钻钼钾钿铀铁铂铃铄铅铆铉铊铎铐铛铜铝铠铡铢铣铤铧铨铬铭铮铯铰铱铲铳铵银铸铺链铿销锁锂锄锅锈锉锋锌锏锐锑锒锗错锚锟锡锢锣锤锥锦锨锭键锯锰锱锲锴锵锷锹锺锻镀镁镂镇镉镊镌镍镐镑镕镖镗镘镛镜镢镣镫镭镯镰镳镶长门闩闪闫闭问闯闰闱闲闳间闵闷闸闹闺闻闽闾阀阁阂阄阅阆阈阉阋阎阐阑阔阕阖阗阙阚队阳阴阵阶际陆陇陈陉陕陨险随隐隶隽难雏雳雾霁霉霭靓静面靥鞑韦韧韩韪韫韬韵页顶顷项顺须顼顽顾顿颁颂预颅领颇颈颉颊颌颍颏颐频颓颔颖颗题颚颛颜额颞颠颢颤颦颧风飒飓飕飘飙飞飨餍饤饥饨饪饬饭饮饯饰饱饲饴饵饶饷饸饹饺饼饽饾饿馀馁馃馄馅馆馈馊馋馍馏馐馑馒馔马驭驮驯驰驱驳驴驶驷驸驹驻驼驽驾驿骁骂骄骅骆骇骈骊骋验骏骑骗骚骛骞骠骡骤骥骧髅髋鬓魇魉鱼鱿鲁鲇鲈鲋鲍鲑鲜鲟鲢鲤鲧鲨鲫鲭鲮鲲鲳鲵鲸鳃鳄鳅鳌鳍鳏鳔鳕鳖鳗鳙鳜鳝鳞鳟鸟鸠鸡鸢鸣鸥鸦鸨鸩鸪鸭鸮鸯鸳鸵鸽鸾鸿鹃鹄鹅鹈鹉鹊鹌鹏鹑鹕鹜鹞鹤鹦鹧鹫鹬鹭鹮鹰鹳麦麸麹黄黩鼋鼹齐齑齿龃龄龇龈龉龊龋龌龙龚龛龟𠻗".split(""));
+const ZH_TRADITIONAL_ONLY = new Set("䁪䱽䲁䲅䴈丟並乾亂亞佇併來侖侶係俓俔俠俥倀倆倈倉個們倫偉側偵偽傑傖傘備傢傭傯傳債傷傾僂僅僉働僑僕僞僥僨僩價儀儁儂億儅儈儉儐儔儕儘償優儲儷儸儺儻儼兌兒兗內兩冊冪凈凍凜凱別刪剄則剋剎剛剝剴創劃劇劉劊劍劏劑勁動務勛勝勞勢勣勵勸勻匭匯匱區協卨卻厙厠厭厲厴參叢吒吳吶呂員唄唓問啓啞啟喎喚喪喬單喲嗆嗇嗎嗚嗧嗩嗶嘆嘍嘓嘔嘖嘗嘜嘩嘮嘯嘰嘸噁噓噚噝噠噥噯噴噸噹嚀嚇嚐嚕嚙嚦嚨嚬嚮嚱嚴嚶嚿囀囁囂囃囈囉囌囑囪圇國圍園圓圖團垵埡埰執堅堈堊堝堯報場塊塋塏塒塗塢塤塵塹塼墊墜墮墳墻墾壇壓壘壙壞壟壢壩壯壺壼壽夠夢夥夾奐奧奩奪奫奬奮奼妝姍姦娛婁婦婭媜媧媼媽嫈嫗嫵嫻嬃嬅嬈嬋嬌嬝嬡嬤嬪嬰嬸孋孌孫學孻孿宮寢實寧審寫寬寯寵寶將專尋對導尷屆屍屓屜屢層屨屬岡峴島峽崍崗崙崠崢嵐嶄嶇嶔嶠嶢嶪嶮嶸嶺嶼嶽巒巔巖帥師帳帶幀幃幗幟幣幫幹幺幾庫廁廂廄廈廔廚廝廟廠廡廢廣廬廳弒張強彆彈彌彎彙彥後徑從徠復徵徹恆恥悅悵悶惡惱惲惻愛愜愴愷愾慄態慍慘慙慚慟慣慤慫慮慳慶憂憊憐憑憚憤憫憮憲憶懇應懍懞懟懣懨懲懶懷懸懺懼懾戀戇戔戩戰戱戲戶拋挾捨捫捲掃掄掙掛採揀揚換揮損搖搗搵搶摀摃摑摜摟摯摳摶摺摻撈撐撓撥撫撲撳撻撾撿擁擄擇擊擋擔據擠擣擥擧擬擰擱擲擴擷擺擻擾攄攆攏攔攖攙攜攝攞攢攣攤攪攬敗敘敵數斂斃斅斕斬斷於昜時晉晛晝暈暉暐暘暢暫曄曆曇曉曖曠曬書會朧東柵桿梔梘條梟梲棄棖棗棟棧棲椏椚楊楓楨業極榮構槍槤槨槳槻樁樂樅樓標樞樣樫樸樹樺橈橋橚機橢橫檉檔檜檢檣檮檯檳檸檻櫃櫓櫚櫛櫝櫟櫥櫧櫨櫪櫫櫬櫱櫳櫶櫸櫻欄權欐欒欖欞欽歐歛歟歡歲歷歸歿殘殞殤殫殮殯殲殺殻殼毀毆毚氈氣氫氬氳決沒沖況洶浹浿涇涷涼淚淥淪淵淺渙減渦測渾湊湞湯準溝溫滄滅滌滎滬滯滲滷滸滾滿漁漚漢漣漬漲漸漿潁潑潔潚潛潣潤潯潰澀澆澇澐澗澠澤澦澮澱澾濁濃濊濕濘濚濛濟濤濫濰濱濺濾瀁瀅瀆瀉瀋瀏瀕瀘瀝瀟瀦瀧瀨瀯瀰瀲瀾灃灑灕灘灝灠灣灤災為烏烴無煇煉煒煙煥煩煬熉熒熗熱熲熾燁燈燒燙燜營燦燭燴燵燶燼燾爍爐爛爭爲爺爾牆牘牽犖犢犧狀狹狽猙猶猻獁獄獅獎獢獨獪獰獲獵獷獸獺獻獼玀現琺琿瑋瑙瑣瑤瑩瑪瑲瑽璉璊璡璣璦環璵璸璹璽瓊瓏瓓瓔瓚甌產産畝畢畫異當疇疊痙痾瘋瘍瘓瘞瘡瘧瘺瘻療癆癇癎癘癟癢癤癥癩癪癬癮癰癱癲發皚皰皸皺盜盞盡監盤盧盪眥眾睍睏睜睞睪瞓瞞瞭瞼矇矓矚矯硃硤硯碩確碼磚磧磯磵礎礒礙礦礪礫礬礱祿禍禎禕禡禦禪禮禰禱禿秈稅稈稟種稱穀穌積穎穠穡穢穨穩穫窩窪窮窯窺竄竅竇竈竊竪競筆筍筧箋箏節範築篤篩篳簀簍簞簡簣簫簽簾籃籌籔籙籜籟籠籣籤籬籮籲粵糝糞糧糰糴糶糺糾紀紂約紅紆紇紈紉紋納紐紓純紕紗紘紙級紛紜紡紬細紱紲紳紵紹紺紼絀終絃組絅絆結絓絕絖絝絞絡絢絣給絨絪絰統絲絳絶絹絺絽絿綁綉綎綏經綜綞綠綢綣綫綬維綯綰綱網綴綵綸綺綻綽綾綿緄緇緊緋総緑緒緘緙線緝緞締緡緣編緩緬緯緲練緹緻縈縉縊縋縐縑縒縕縛縝縞縟縡縣縧縫縭縮縯縱縲縳縴縵縷縹總績縿繃繅繆繈繒織繕繖繙繚繞繡繩繪繫繭繮繰繳繹繻繼繽繾纈續纍纏纓纔纖纘纜缽罈罌罎罰罵罷羅羆羈羋羥義習翬翹聖聞聯聰聲聳聵聶職聽聾肅脅脈脛脫脹腎腦腫腳腸膚膠膩膶膽膾膿臉臍臏臘臚臟臠臢臨臺與興舉舊艙艤艦艱艷芻茲荊莊莖莢莧華萇萊萬萵葉著葦葯葷蒍蒔蒞蒼蓀蓋蓮蓯蓴蓽蔔蔞蔣蔥蔦蔭蔯蔿蕁蕎蕓蕩蕪蕭薀薈薊薌薑薔薦薩薺藉藍藎藝藥藪藷藹藺蘄蘆蘇蘊蘋蘚蘞蘢蘭蘿處虛虜號虧虯蛺蛻蜆蝀蝕蝟蝦蝸螞螢螻蟄蟈蟎蟬蟯蟲蟳蟷蟻蠅蠑蠟蠣蠱蠶蠻衆衊術衛衝衹袞裊裏補裝裡製複褌褘褲褸褻襖襠襤襪襬襯襲襴覆見規覓視覗覜覡覤覦覩親覬覯覲覷覺覽覿觀觴觸訂訃計訊訌討訏訐訑訓訕訖託記訛訝訟訢訣訥訪設許訴訶診註詁詆詎詐詑詒詔評詖詛詞詠詡詢詣試詨詩詫詬詭詮詰話該詳詵詻詼誂誅誆誇誌認誑誕誘誚語誠誡誣誤誥誦誧誨說説誰課誶誹誼誾調諂諄談諉請諌諍諏諒論諗諛諜諝諢諤諦諧諫諭諮諱諳諴諶諷諸諺諼諾謀謁謂謄謅謊謎謐謔謖謗謙謚講謝謠謡謨謫謬謳謹謾譁譆證譊譎譏譖識譙譚譜譟譠譫譯議譴護譽譿讀變讌讎讒讓讖讚讜讞豈豎豐豬貓貝貞負財貢貧貨販貪貫責貯貰貲貳貴貶買貸費貼貽貿賀賁賂賃賄賅資賈賊賑賒賓賚賛賜賞賠賡賢賣賤賦質賬賭賰賴賸賺賻購賽贄贅贇贈贊贋贍贏贓贔贖贗贛趕趙趨跡踐踴蹌蹔蹕蹟蹣蹤蹺蹻躀躂躉躊躋躍躑躓躕躡躥躪軀車軋軌軍軏軒軔軚軛軟軨軫軲軸軻軼軾較輅載輊輋輒輓輔輕輛輜輝輞輟輥輦輩輪輯輳輸輹輻輾輿轂轄轅轆轉轍轎轔轝轟轡轢轤辦辭辮辯農迴逕這連進運過達違遙遜遞遠適遲遶遷選遺遼邁還邇邊邏邐郵鄉鄒鄔鄧鄭鄰鄲鄴鄺酈醜醞醫醬醱釀釁釅釋釐釗釘釙針釣釦釧釩釪釭釵鈀鈁鈇鈈鈉鈊鈍鈎鈐鈑鈒鈔鈕鈗鈜鈞鈣鈦鈪鈮鈴鈷鈸鈹鈺鈽鈾鈿鉀鉅鉈鉉鉋鉍鉐鉑鉗鉚鉛鉞鉢鉤鉥鉦鉬鉭鉷鉸鉺鉻鉼鉾銀銃銅銊銑銓銖銘銚銛銜銥銦銧銨銫銬銲銳銶銷銹銻銼鋁鋃鋅鋇鋉鋌鋏鋐鋒鋕鋤鋥鋪鋭鋯鋰鋲鋸鋼錂錆錏錐錕錘錙錚錛錞錟錠錡錢錣錤錦錧錨錩錫錬錮錯録錳錶錸錺鍇鍈鍊鍋鍍鍑鍔鍘鍚鍛鍜鍠鍤鍥鍬鍮鍰鍵鍶鍺鍼鍾鎂鎊鎌鎔鎖鎗鎘鎚鎡鎢鎣鎤鎧鎩鎬鎮鎯鎰鎳鎵鎷鏃鏄鏈鏋鏍鏑鏗鏘鏜鏝鏞鏟鏡鏢鏤鏨鏵鏹鏽鐃鐄鐏鐐鐘鐙鐥鐧鐫鐮鐲鐳鐵鐶鐸鐺鐿鑄鑊鑌鑑鑒鑛鑞鑠鑣鑪鑰鑲鑵鑷鑼鑽鑾鑿長門閂閃閉開閎閏閑閒間閔閘閡関閣閤閥閨閩閪閫閬閭閱閲閹閻閼閾闆闇闈闊闋闌闐闔闕闖闘關闡闢阪陘陝陣陰陳陸陽隊階隕際隨險隱隲隴隸隻雋雖雙雛雜雞離難雲電霧霽靂靄靆靈靉靚靜靦靨鞏鞦韁韃韆韉韋韌韓韙韜韞韡韻響頁頂頃項順頇須頊頌頎預頑頒頓頗領頜頡頤頫頭頰頴頷頸頹頻頽顆題額顎顏顓顔顕顗願顙顛類顢顥顧顫顯顰顱顳顴風颯颱颳颶颺颼飄飆飇飈飛飢飩飪飭飯飲飴飼飽飾餃餅餉養餌餑餒餓餘餚餛餞餡館餬餵餸餽餾餿饅饈饉饋饌饍饑饒饗饜饞馬馭馮馱馳馴馹駁駐駑駒駕駘駙駛駝駟駢駭駱駸駿騁騅騎騏騖騙騫騮騯騰騵騶騷騾驀驁驃驄驅驊驌驍驕驗驚驛驟驢驤驥驩驪驫骯髏髒體髕髖髮鬆鬍鬚鬢鬥鬧鬩鬮鬱魎魘魚魟魠魨魯魴魷魽鮋鮎鮐鮑鮒鮓鮟鮨鮪鮫鮭鮮鮸鯀鯁鯇鯈鯉鯊鯒鯓鯔鯖鯗鯙鯛鯝鯡鯤鯧鯨鯪鯰鯱鯷鯽鰂鰆鰈鰉鰊鰌鰍鰐鰒鰓鰕鰜鰡鰤鰥鰭鰮鰯鰱鰲鰹鰻鰾鱇鱈鱉鱒鱔鱖鱗鱘鱙鱟鱠鱧鱲鱷鱸鱺鳥鳧鳩鳳鳴鳶鴃鴆鴇鴈鴉鴒鴕鴛鴝鴞鴟鴣鴦鴨鴫鴷鴻鴽鴿鵄鵑鵜鵝鵟鵠鵡鵪鵬鵯鵰鵲鵺鶆鶇鶉鶖鶘鶚鶤鶩鶯鶲鶴鶺鶼鷂鷄鷓鷗鷥鷦鷲鷸鷹鷺鷿鸕鸚鸛鸝鸞鹵鹹鹼鹽麗麥麩麪麴麵麼黃黌點黨黴黷黽黿鼈鼕鼴齊齋齎齒齙齜齟齡齣齦齧齪齬齲齷龍龐龔龕龜𠼮𡁯𢳂𢺳𤓓𦧺𧨾𨈇𨋢𨳒𩶘".split(""));
+
+// "hans" | "hant" | null (unknown: no decision, treated as the same variant).
+function zhVariantOf(text) {
+  const seenSimp = new Set();
+  const seenTrad = new Set();
+  for (const ch of text) {
+    if (ZH_SIMPLIFIED_ONLY.has(ch)) seenSimp.add(ch);
+    else if (ZH_TRADITIONAL_ONLY.has(ch)) seenTrad.add(ch);
+  }
+  const s = seenSimp.size;
+  const t = seenTrad.size;
+  if (s >= 3 && s >= t + 2) return "hans";
+  if (t >= 3 && t >= s + 2) return "hant";
+  return null;
+}
+
 
 // List markers / numbering that stay in code: latin "1."/"1)" (the space
 // after is mandatory so "3.14" never loses its "3."), CJK enumerators
@@ -103,6 +136,14 @@ const collapseWs = (s) => s.replace(/\s+/g, " ").trim();
 // inTargetLanguage below): without that, a line in another script may simply be
 // in a language other than the target, so an echo of it keeps counting as
 // untranslated.
+
+// A Latin run that OPENS with one of these words frames a question or an
+// instruction around the CJK term it wraps ("What does 营业时间 mean?",
+// "Please read 营业时间 carefully."): prose the model should have translated,
+// not a name dropped into a Chinese sentence. A proper noun ("Hello world")
+// does not open a frame.
+const LATIN_FRAME_OPENER_RE = /^(?:what|how|why|when|where|who|which|whom|whose|whether|is|are|was|were|do|does|did|can|could|should|would|will|shall|may|might|must|please|pls|plz|kindly|tell|show|give|list|explain|summarize|summarise|describe|translate|find|check)\b/i;
+
 const SHORT_ECHO_MAX_WORDS = 3;
 const PROTECTED_TOKEN_RE = /\{\{\s*U\d+\s*\}\}/g;
 const LATIN_TEXT_RE = /^[\s\p{Script=Latin}\p{M}\p{N}\p{P}\p{S}\p{Z}]+$/u;
@@ -182,16 +223,53 @@ const LANGUAGE_CODE_RE = /^([A-Za-z]{2,3})(?:[-_][A-Za-z0-9]{1,8}){0,3}$/;
 function targetProfile(code) {
   if (typeof code !== "string" || code.length > 35) return null;
   const m = LANGUAGE_CODE_RE.exec(code);
-  return (m && TARGET_SCRIPTS[m[1].toLowerCase()]) || null;
+  if (!m) return null;
+  const base = TARGET_SCRIPTS[m[1].toLowerCase()];
+  if (!base) return null;
+  // The region/script subtag decides which Chinese variant the echo must be
+  // written in. "zh-CN"/"zh-SG"/"zh-Hans" = Simplified, "zh-TW"/"zh-HK"/
+  // "zh-MO"/"zh-Hant" = Traditional; a bare "zh" accepts either but not a
+  // mixture of both.
+  const rest = code.slice(m[1].length).toLowerCase();
+  const variant = /^[-_](?:hans|cn|sg|my)/.test(rest) ? "hans"
+    : /^[-_](?:hant|tw|hk|mo)/.test(rest) ? "hant"
+      : m[1].toLowerCase() === "zh" ? "zh-any" : null;
+  return { ...base, variant };
 }
 
 function inTargetLanguage(rest, target) {
   if (!target || !target.own.test(rest) || target.foreign.test(rest)) return false;
+  // Chinese targets also gate on the variant (see zhVariantOf above): the
+  // opposite variant, or a MIX of both, is not what was asked for. "Unknown"
+  // (short lines, shared characters, ties) is accepted exactly as before.
+  if (target.variant) {
+    const got = zhVariantOf(rest);
+    if (target.variant === "zh-any") {
+      if (got === null) { /* mixed or undecided */ }
+      // A bare "zh" rejects only a confirmed mixture of both variants.
+      const hasSimp = [...rest].some((ch) => ZH_SIMPLIFIED_ONLY.has(ch));
+      const hasTrad = [...rest].some((ch) => ZH_TRADITIONAL_ONLY.has(ch));
+      if (hasSimp && hasTrad) return false;
+    } else if (got !== null && got !== target.variant) return false;
+  }
   if (!KANA_RE.test(rest) && target.kanjiOnlyMax !== Infinity && (rest.match(HAN_G_RE) || []).length > target.kanjiOnlyMax) return false;
-  return rest.split(CJK_SCRIPT_RUN_RE).every((piece) => {
-    const words = piece.split(/\s+/).filter((w) => HAS_LETTER_RE.test(w));
-    return words.length <= SHORT_ECHO_MAX_WORDS;
-  });
+  const pieces = rest.split(CJK_SCRIPT_RUN_RE);
+  const wordsOf = (piece) => piece.split(/\s+/).filter((w) => HAS_LETTER_RE.test(w));
+  // A Latin run that opens the line with a frame word ("What does ...") is a
+  // question/instruction AROUND the CJK term, not a quoted name: prose that
+  // should have been translated. ("他说 Hello world 然后走了" starts with CJK,
+  // so its "Hello world" piece is a quoted phrase and stays accepted.)
+  const firstLatin = pieces.find((piece) => wordsOf(piece).length > 0);
+  if (firstLatin) {
+    const words = wordsOf(firstLatin);
+    if (words.length >= 2 && LATIN_FRAME_OPENER_RE.test(words[0])) return false;
+  }
+  // ... and a line that ENDS in sentence punctuation while carrying 2+ Latin
+  // words is a full sentence frame ("What does 营业时间 mean?"). A lone name
+  // with a full stop ("详见 README.") stays accepted.
+  const totalLatinWords = pieces.reduce((n, piece) => n + wordsOf(piece).length, 0);
+  if (totalLatinWords >= 2 && /[.!?…]["'”’)\]]*$/.test(rest.trim())) return false;
+  return pieces.every((piece) => wordsOf(piece).length <= SHORT_ECHO_MAX_WORDS);
 }
 
 // `safeText` is the line as the model saw it ({{Un}} in place of every protected

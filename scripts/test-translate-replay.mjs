@@ -423,10 +423,27 @@ await test("a Chinese line left alone in a translation INTO Chinese is finished:
 });
 
 await test("the same holds for zh-TW, and for a Japanese target with a kanji heading (#5)", async () => {
-  const tw = await runTranslation(BILINGUAL, [BILINGUAL_REPLY, BILINGUAL_REPLY], { question: "Translate to Chinese", translateTarget: "zh-TW" });
+  // Into Traditional Chinese a correct model CONVERTS the Simplified source
+  // lines (the fixture's Chinese is Simplified). Handing them back in
+  // Simplified script is the variant miss the echo gate now catches: it counts
+  // as a missing line, so the off-screen replay runs once.
+  const twReply = [
+    "[1] 歡迎訪問產品頁面。",
+    "[2] 歡迎來到產品頁面。",
+    "[3] 請仔細閱讀手冊。",
+    "[4] 請仔細閱讀使用說明。",
+    "[5] 如需支持，請聯絡我們。",
+  ].join("\n");
+  const tw = await runTranslation(BILINGUAL, [twReply, twReply], { question: "Translate to Chinese", translateTarget: "zh-TW" });
   assert.ok(tw.done);
   assert.equal(tw.calls, 1);
   assert.equal(tw.notices.length, 0);
+
+  // The lazy model: Simplified lines echoed into a zh-TW translation.
+  const lazy = await runTranslation(BILINGUAL, [BILINGUAL_REPLY, BILINGUAL_REPLY], { question: "Translate to Chinese", translateTarget: "zh-TW" });
+  assert.ok(lazy.done);
+  assert.equal(lazy.calls, 2, "Simplified lines echoed into a Traditional translation are missing lines: one replay");
+  assert.ok(lazy.notices.length > 0, "the replay echo is the wrong variant too: the missing-lines notice fires");
 
   const ja = ["The conference is held in Tokyo.", "東京", "Registration opens in May."].join("\n");
   const jaReply = "[1] 会議は東京で開催されます。\n[2] 東京\n[3] 登録は5月に始まります。";

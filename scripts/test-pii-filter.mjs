@@ -438,6 +438,67 @@ check("grouped SIN still redacts without a cue", R("call 046 454 286") === "call
   const fwOut = R(fw, fwSess);
   check("full-width text: person and phone redacted, company and code kept", !fwOut.includes("张三") && fwOut.includes("客户：华为技术有限公司") && fwOut.includes("client = Client(x)") && fwOut.includes("[PHONE#1]"), fwOut);
   check("full-width text: restores to exactly what was typed", restorePlaceholders(fwOut, fwSess) === fw, restorePlaceholders(fwOut, fwSess));
+
+  // ---- a SENTENCE after the label must not be exempted by its trailing org word ----
+  // "客户：张三任职于华为公司" ends in 公司, so the organization exemption kept the
+  // WHOLE run and the person's name leaked verbatim. Prose markers (verbs and
+  // prepositions that never occur inside an organization name) force the
+  // redaction back on. Real organization names (the CN_KEEP list above) contain
+  // none of these markers.
+  {
+    const CN_SENTENCE_LEAKS = [
+      ["客户：张三任职于华为公司", "张三"],
+      ["客户：张三在华为公司上班", "张三"],
+      ["联系人：李四毕业于北京大学", "李四"],
+      ["申请人：王小明已于昨日入职", "王小明"],
+      ["联系人：张三去了上海分公司", "张三"],
+    ];
+    for (const [input, secret] of CN_SENTENCE_LEAKS) {
+      const out = R(input);
+      check(`sentence after the label still redacts the name: ${input}`, !out.includes(secret) && out.includes("[NAME"), `-> ${out}`);
+    }
+    // The organization exemption itself must survive the marker rule.
+    for (const input of ["客户：华为技术有限公司", "申请人：中国银行", "联系人：技术支持部"]) {
+      check(`organization exemption survives: ${input}`, R(input) === input, `-> ${R(input)}`);
+    }
+    // 于 as a PROSE marker sits after a character ("任职于"); an organization or
+    // name whose FIRST character is 于 keeps its old treatment.
+    check("run-initial 于 is not a prose marker", R("客户：于氏集团") === "客户：于氏集团", `-> ${R("客户：于氏集团")}`);
+  }
+
+  // ---- a LATIN-SCRIPT value after a Chinese label is a name too ----
+  // "联系人：Zhang San" matched nothing: the label rules for Latin labels need an
+  // English label word and the Chinese label rule required a Han value, so the
+  // transliterated name went out verbatim. Generic roles and organization
+  // suffixes stay, exactly like after an English label.
+  {
+    const CN_LABEL_LATIN = [
+      ["联系人：Zhang San", "Zhang"],
+      ["客户：John Smith", "John"],
+      ["收件人：Wang Wei", "Wang"],
+      ["申请人：Li Na", "Li"],
+    ];
+    for (const [input, secret] of CN_LABEL_LATIN) {
+      const out = R(input);
+      check(`Latin value after a Chinese label redacts: ${input}`, !out.includes(secret) && out.includes("[NAME"), `-> ${out}`);
+    }
+    for (const input of ["联系人：Support Team", "客户：Acme Corp", "联系人：Customer Service"]) {
+      check(`generic Latin value after a Chinese label stays: ${input}`, R(input) === input, `-> ${R(input)}`);
+    }
+    // Numbering and round trip across one session.
+    const s = createRedactionSession();
+    const text = "联系人：Zhang San, 客户：Acme Corp";
+    const out = R(text, s);
+    check("Latin-after-Chinese-label: numbered and round-trips", !out.includes("Zhang San") && out.includes("[NAME#") && restorePlaceholders(out, s) === text, out);
+  }
+
+  // ---- Japanese labels: the same Latin-value gap ----
+  {
+    const out = R("氏名：Yamada Taro");
+    check("Latin value after a Japanese label redacts", !out.includes("Yamada") && out.includes("[NAME"), out);
+    check("Japanese Han value still redacts", !R("氏名：山田太郎").includes("山田太郎"), R("氏名：山田太郎"));
+    check("Japanese generic Latin value stays", R("氏名：Support Team") === "氏名：Support Team", R("氏名：Support Team"));
+  }
 }
 
 // ---- restoreNamePlaceholders: names only, other placeholders untouched ----// ---- restoreNamePlaceholders: names only, other placeholders untouched ----

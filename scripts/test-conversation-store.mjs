@@ -303,5 +303,58 @@ await test("source: every message the panel creates goes through createMessage; 
   assert.ok(/isValidMessageId\(m\.id\)/.test(options) && /isValidTimestamp\(m\.createdAt\)/.test(options) && /withMessageIds\(messages\)/.test(options));
 });
 
+// ---------------------------------------------------------------------------
+// resolveContextEpoch: where the request's history window starts. The epoch
+// itself may RECUR in the stored history (a stale second panel re-tags an old
+// epoch when its copy predates the other window's page change), so the start
+// must be the LATEST contiguous run of the current epoch - the first match
+// from index 0 would send the other page's turns as context.
+await test("resolveContextEpoch: a contiguous epoch starts at its first turn", () => {
+  const P = { title: "P", url: "https://example.org/p", tabId: 1 };
+  const history = [
+    U("u1", "P question 1", 10, { pageContext: P, contextEpoch: 1 }), A("a1", "P answer 1", 11),
+    U("u2", "P question 2", 20, { pageContext: P, contextEpoch: 1 }), A("a2", "P answer 2", 21),
+    U("u3", "current P question", 30), // the current message: not tagged yet
+  ];
+  const info = cs.resolveContextEpoch(history, P);
+  assert.equal(info.epoch, 1, "same page as the last turn: the epoch continues");
+  assert.equal(info.changed, false);
+  assert.equal(info.start, 0, "the whole current epoch's run is the request window");
+  assert.deepEqual(history.slice(info.start, -1).map((m) => m.id), ["u1", "a1", "u2", "a2"]);
+});
+
+await test("resolveContextEpoch: a stale panel re-tagging an OLD epoch must not widen the window across the other page", () => {
+  // Two panels share one conversation. Panel B's copy predates panel A's Q turn;
+  // B then submits again on page P. B sees "same page as before", reuses EPOCH 1
+  // for its new turn, and the union merge stores [P(E1), Q(E2), P'(E1)].
+  const P = { title: "P", url: "https://example.org/p", tabId: 1 };
+  const Q = { title: "Q", url: "https://example.org/q", tabId: 2 };
+  const history = [
+    U("u1", "P question 1", 10, { pageContext: P, contextEpoch: 1 }), A("a1", "P answer 1", 11),
+    U("u2", "Q question", 20, { pageContext: Q, contextEpoch: 2 }), A("a2", "Q answer", 21),
+    U("u3", "P question 2", 30, { pageContext: P, contextEpoch: 1 }), A("a3", "P answer 2", 31),
+    U("u4", "current P question", 40),
+  ];
+  const info = cs.resolveContextEpoch(history, P);
+  assert.equal(info.epoch, 1, "the epoch id itself is reused (that is what a stale copy does)");
+  const window = history.slice(info.start, -1);
+  assert.deepEqual(window.map((m) => m.id), ["u3", "a3"], "the window is the LATEST run of epoch 1 only");
+  assert.ok(!window.some((m) => m.id === "u2" || m.id === "a2"), "the Q page's turns must not be sent as context for a P request");
+});
+
+await test("resolveContextEpoch: a page change starts a fresh epoch with no prior turns", () => {
+  const P = { title: "P", url: "https://example.org/p", tabId: 1 };
+  const Q = { title: "Q", url: "https://example.org/q", tabId: 2 };
+  const history = [
+    U("u1", "P question", 10, { pageContext: P, contextEpoch: 1 }), A("a1", "P answer", 11),
+    U("u2", "current Q question", 20),
+  ];
+  const info = cs.resolveContextEpoch(history, Q);
+  assert.equal(info.changed, true);
+  assert.equal(info.start, 2, "a brand-new epoch starts at the current message");
+  assert.deepEqual(history.slice(info.start, -1), []);
+});
+
+// ---------------------------------------------------------------------------
 console.log(`\n${results.filter(Boolean).length}/${results.length} passed`);
 process.exit(results.every(Boolean) ? 0 : 1);

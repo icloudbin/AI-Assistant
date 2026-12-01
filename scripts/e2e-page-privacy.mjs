@@ -123,6 +123,8 @@ const tavilyPort = tavilyServer.address().port;
 const HOSTS = {
   plain: "plain.test-site.example", // an ordinary site
   comments: "comments.test-site.example", // comments named only by data-testid (no "comment" id/class)
+  shadow: "shadow.test-site.example", // the whole article renders inside OPEN shadow roots
+  closedShadow: "closed-shadow.test-site.example", // a CLOSED shadow root plus ordinary light-DOM text
 };
 const PAGE_MARKER = "PLAINMARK";
 const sentence = (marker) => `${marker} is the text of this test page, written as several complete sentences so that the page extractor treats it as readable article content.`;
@@ -159,6 +161,64 @@ const commentsHtml = () => `<!doctype html><html><head><meta charset="utf-8"><ti
 <div><p>${ARTICLE_MARKER} the article body of this page, a few complete sentences of real content.</p></div>
 </body></html>`;
 
+// A shadow-rendered page (Reddit shreddit, many web-component sites): ALL of
+// the article text lives inside OPEN shadow roots, one nested inside the other,
+// with a slot whose fallback is NOT used (the assigned light-DOM content is the
+// real text). readVisibleText() used to walk childNodes only, so the extraction
+// saw ~nothing and the capture failed.
+const SHADOW_MARKER = "SHADOWMARK";
+const SHADOW_LIGHT_SLOT = "SLOTASSIGNEDMARK";
+const SHADOW_OUTER_FALLBACK = "OUTERFALLBACKMARK"; // an unassigned slot: its fallback DOES render
+const SHADOW_NESTED_FALLBACK = "NESTEDFALLBACKMARK"; // an assigned slot: its fallback must NOT be read
+const shadowHtml = () => `<!doctype html><html><head><meta charset="utf-8"><title>${SHADOW_MARKER} Title</title></head><body>
+<shadow-article></shadow-article>
+<script>
+  class ShadowArticle extends HTMLElement {
+    connectedCallback() {
+      const root = this.attachShadow({ mode: "open" });
+      root.innerHTML = \`
+        <h1>SHADOWMARK Heading inside the shadow root</h1>
+        <p>SHADOWMARK first paragraph of the shadow article, written as several complete sentences so the page extractor treats it as readable article content.</p>
+        <p>SHADOWMARK second paragraph, likewise complete sentences with enough length and variety to score as an article.</p>
+        <nested-shadow-box>
+          <span slot="label">SLOTASSIGNEDMARK the slotted light-DOM label</span>
+        </nested-shadow-box>
+        <slot name="unused"><p>OUTERFALLBACKMARK fallback content of an UNASSIGNED slot, which really renders.</p></slot>
+      \`;
+      const nested = root.querySelector("nested-shadow-box");
+      const nroot = nested.attachShadow({ mode: "open" });
+      nroot.innerHTML = \`
+        <p>SHADOWMARK text inside the NESTED shadow root, a complete sentence about the nested component and its contents.</p>
+        <slot name="label"><p>NESTEDFALLBACKMARK nested slot fallback (assigned light content exists)</p></slot>
+      \`;
+    }
+  }
+  customElements.define("shadow-article", ShadowArticle);
+  class NestedShadowBox extends HTMLElement {}
+  customElements.define("nested-shadow-box", NestedShadowBox);
+</script>
+</body></html>`;
+
+// A CLOSED shadow root (unreachable by design) next to ordinary light-DOM text.
+const CLOSED_LIGHT_MARKER = "CLOSEDLIGHTMARK";
+const closedShadowHtml = () => `<!doctype html><html><head><meta charset="utf-8"><title>Closed Shadow Page</title></head><body>
+<main>
+  <h1>Closed Shadow Page heading</h1>
+  <p>${CLOSED_LIGHT_MARKER} is ordinary light-DOM text, written as several complete sentences so the extractor treats the page as readable content.</p>
+  <p>${CLOSED_LIGHT_MARKER} second paragraph, again several complete sentences of ordinary readable text for the extractor.</p>
+</main>
+<closed-box></closed-box>
+<script>
+  class ClosedBox extends HTMLElement {
+    connectedCallback() {
+      const root = this.attachShadow({ mode: "closed" });
+      root.innerHTML = "<p>CLOSEDSECRETMARK text of a closed shadow root that no external walk may read.</p>";
+    }
+  }
+  customElements.define("closed-box", ClosedBox);
+</script>
+</body></html>`;
+
 const webServer = http.createServer((req, res) => {
   if (new URL(req.url, "http://127.0.0.1").pathname === "/bigblue.png") {
     res.writeHead(200, { "content-type": "image/png" });
@@ -170,6 +230,8 @@ const webServer = http.createServer((req, res) => {
   res.end(
     host === HOSTS.comments ? commentsHtml()
     : host === X_POST_HOST ? xStatusHtml()
+    : host === HOSTS.shadow ? shadowHtml()
+    : host === HOSTS.closedShadow ? closedShadowHtml()
     : articleHtml(PAGE_MARKER),
   );
 });
@@ -509,6 +571,34 @@ try {
       const trimmed = await extractFromSite(panel, HOSTS.comments, { type: "EXTRACT_PAGE_CONTENT", excludeComments: true });
       assert.ok(trimmed?.text?.includes(ARTICLE_MARKER), "the article body was lost with the comments");
       assert.ok(!trimmed.text.includes(COMMENT_MARKER), "a data-testid comment section leaked into the fact-check capture");
+    });
+  });
+
+  await test("a page whose article lives in OPEN shadow roots is readable, including nested roots and slotted light-DOM text", async () => {
+    await scenario({ web: { host: HOSTS.shadow, path: "/" } }, async ({ panel }) => {
+      await waitBar(panel, `${SHADOW_MARKER} Title`);
+      const data = await extractFromSite(panel, HOSTS.shadow, { type: "EXTRACT_PAGE_CONTENT" });
+      assert.ok(data?.text, "no page text was extracted at all: shadow roots are invisible to the walk");
+      assert.ok(data.text.includes("Heading inside the shadow root"), "the shadow root's heading is missing");
+      assert.ok(data.text.includes("first paragraph of the shadow article"), "the shadow root's body text is missing");
+      assert.ok(data.text.includes("NESTED shadow root"), "the NESTED open shadow root is not walked");
+      assert.ok(data.text.includes(SHADOW_LIGHT_SLOT), "the light-DOM content assigned to a <slot> is missing");
+      assert.ok(data.text.includes(SHADOW_OUTER_FALLBACK), "an UNASSIGNED slot's fallback content renders, so it must be read");
+      assert.ok(!data.text.includes(SHADOW_NESTED_FALLBACK), "a slot's FALLBACK content was read although assigned content replaced it");
+      // An ordinary question carries that text to the provider.
+      await send(panel, "what does this page say?");
+      assert.ok(carries(SHADOW_LIGHT_SLOT) && carries("first paragraph of the shadow article"), "the shadow text did not reach the provider");
+    });
+  });
+
+  // A CLOSED shadow root cannot be read from outside (that is what "closed"
+  // means); the page must still extract its light-DOM text and not throw.
+  await test("a page with a CLOSED shadow root still extracts its light-DOM text without error", async () => {
+    await scenario({ web: { host: HOSTS.closedShadow, path: "/" } }, async ({ panel }) => {
+      await waitBar(panel, "Closed Shadow Page");
+      const data = await extractFromSite(panel, HOSTS.closedShadow, { type: "EXTRACT_PAGE_CONTENT" });
+      assert.ok(data?.text?.includes(CLOSED_LIGHT_MARKER), "the light-DOM text next to a closed shadow root is missing");
+      assert.ok(!data.text.includes("CLOSEDSECRETMARK"), "a closed shadow root must not be readable");
     });
   });
 
