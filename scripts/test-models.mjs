@@ -35,7 +35,7 @@ assert.equal(modelSupportsVision(findKnownModel("groq-gpt-oss-120b")), false, "g
 // vision: false - that flag silently blocks attaching images to it.
 assert.equal(modelSupportsVision(findKnownModel("groq-qwen3.8-27b")), true, "groq-qwen3.8-27b accepts images (live-verified)");
 assert.equal(modelSupportsVision(findKnownModel("groq-gpt-oss-20b")), false, "groq-gpt-oss-20b is text-only");
-assert.equal(modelSupportsVision(findKnownModel("openrouter-deepseek-v4.1-flash-1017-free")), false, "openrouter-free-auto is text-only");
+assert.equal(modelSupportsVision(findKnownModel("openrouter-deepseek-v4.1-flash-1017-free")), true, "OpenRouter DeepSeek V4.1 Flash 1017 accepts image input");
 
 assert.equal(modelSupportsVision(findKnownModel("deepseek-flash")), true, "deepseek-flash accepts vision");
 assert.equal(modelSupportsVision(null), true, "null model defaults to vision true");
@@ -49,7 +49,8 @@ assert.equal(findKnownModel("groq-gpt-oss-120b").maxOutputTokens, 65536, "groq-g
 assert.equal(findKnownModel("groq-gpt-oss-20b").maxOutputTokens, 65536, "groq-gpt-oss-20b sends max_completion_tokens 65536");
 assert.equal(findKnownModel("groq-qwen3.8-27b").maxOutputTokens, undefined, "groq-qwen3.8-27b must NOT declare max_completion_tokens (free-tier OTPM 1000)");
 assert.equal(findKnownModel("deepseek-flash").maxOutputTokens, undefined, "deepseek-flash uses the provider default (64K in thinking mode)");
-assert.equal(findKnownModel("openrouter-deepseek-v4.1-flash-1017-free").maxOutputTokens, undefined, "openrouter-free-auto uses the provider default");
+assert.equal(findKnownModel("openrouter-deepseek-v4.1-flash-1017-free").apiModel, "deepseek/deepseek-v4.1-flash-1017:free", "OpenRouter routes to the fixed DeepSeek V4.1 Flash 1017 free endpoint");
+assert.equal(findKnownModel("openrouter-deepseek-v4.1-flash-1017-free").maxOutputTokens, undefined, "OpenRouter DeepSeek uses the provider default");
 
 // ---------- 2c. Preview flag (Groq retires preview models at short notice) ----------
 assert.equal(findKnownModel("groq-qwen3.8-27b").preview, true, "groq-qwen3.8-27b is flagged preview (dropdown label + retirement error mapping)");
@@ -62,7 +63,8 @@ assert.equal(findKnownModel("deepseek-flash").preview, undefined, "the default m
 assert.equal(resolveModelId("deepseek-flash"), "deepseek-flash");
 assert.equal(resolveModelId("deepseek-v4.1-flash"), "deepseek-flash", "legacy alias resolved");
 assert.equal(resolveModelId("deepseek-v4-flash"), "deepseek-flash", "legacy alias resolved");
-assert.equal(resolveModelId("openrouter-free-auto"), "openrouter-deepseek-v4.1-flash-1017-free", "legacy alias resolved");
+assert.equal(resolveModelId("openrouter-free-auto"), "openrouter-deepseek-v4.1-flash-1017-free", "previous auto model ID remains compatible");
+assert.equal(resolveModelId("openrouter-free"), "openrouter-deepseek-v4.1-flash-1017-free", "older OpenRouter model ID remains compatible");
 assert.equal(resolveModelId("unknown-model-xyz"), MODELS[0].id, "unknown falls back to default model");
 assert.equal(resolveModelId(""), MODELS[0].id, "empty id falls back to default model");
 
