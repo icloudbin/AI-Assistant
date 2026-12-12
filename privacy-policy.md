@@ -87,7 +87,6 @@ The Extension does not provide its own AI inference server. Depending on the mod
 
 DeepSeek — https://api.deepseek.com
 Groq — https://api.groq.com
-OpenRouter — https://openrouter.ai
 - Tavily — https://api.tavily.com (only when the user has added a Tavily API key; used for online research when the user asks for a web search, uses Explain, or runs Fact Check, and for automatic lookups for questions the current page cannot answer when "Automatically search the web" is on in Settings, which it is by default and can be turned off)
 
 The information sent to the selected provider may include the user's question, relevant conversation history, custom prompt, webpage context, selected webpage text, and attached images or extracted file content.

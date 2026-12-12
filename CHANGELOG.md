@@ -1,5 +1,38 @@
 # Changelog
 
+## OpenRouter removed entirely (v1.10.190)
+
+OpenRouter is no longer a supported provider. Every reference to it is gone from the runtime, the settings page, the translations and the documentation; what remains is only the cleanup path that deletes a key an older build left behind.
+
+- **Provider (providers/openai-compatible.js).** `streamOpenRouter` and its `openrouter.ai` endpoint, the `HTTP-Referer` / `X-OpenRouter-Title` headers and the `openrouterApiKey` read are deleted. The two OpenRouter-specific error shapes are gone with it: `isFreeModelUnavailableError` and its `FREE_MODEL_UNAVAILABLE_RE` no longer exist, and `MODEL_UNAVAILABLE_RE` drops the `no allowed providers` / `no endpoints found` / `unavailable for free` alternatives, leaving the Groq retirement shapes it was built for. Both `readSse` error sites and `providerHttpError` lose their free-route branch; an ordinary refusal still passes through with its status and bounded excerpt.
+- **Request path (background.js).** The `openrouter` entry is out of the provider allowlist and out of the dispatch chain, so only `deepseek` and `groq` are reachable. A model record claiming any other provider is refused with the existing unsupported-provider error.
+- **Catalog (models.js).** The OpenRouter entry is removed: four models remain — the DeepSeek default and the three Groq entries. Its ids are deliberately NOT aliased to a survivor, because that is exactly the silent vendor switch the alias table exists to prevent: a saved OpenRouter conversation now resolves to the default model the same way a conversation saved under the long-removed Gemini provider does. `models.js` no longer mentions OpenRouter anywhere.
+- **Settings (options/options.html, options/options.js, options/settings-import.js, settings-storage.js).** The OpenRouter API Key field is gone from the page and from the load/save/verify paths; the key is out of both secret lists (the encrypted-backup export list and the import plan's `SECRET_KEYS` / `PROVIDER_NAMES`). A key an older build stored is actively removed rather than left lying in storage: `openrouterApiKey` joins the one-time `LEGACY_KEYS` scrub in `restoreSettingsFromBackup`, and a new `RETIRED_SECRET_KEYS` list makes `scrubSecretsFromBackup` delete it from the IndexedDB mirror too — `SECRET_SETTING_KEYS` alone would no longer match it, so that mirror copy would otherwise have survived forever.
+- **Translations (i18n.js).** `apiKey_openrouter_label` is deleted in all six languages (no HTML element asks for it any more, so check-package's "used key" scan stays clean), and `customPrompt_hint` names only DeepSeek or Groq. 277 keys in six languages.
+- **Privacy filter (privacy/pii-filter.js).** The `sk-` rule loses the removed vendor's `or-v1-` prefix. The body class still accepts hyphens, so an `sk-or-v1-…` string a user pastes is redacted by the generic branch — verified against four sample prefixes (OpenAI, Anthropic, project, OpenRouter-shaped) before and after the change.
+- **Docs.** README, `docs/features.md` (vision flags and the `sk-` provider list) and `privacy-policy.md` (the third-party service list) no longer name OpenRouter. Two code comments that used it as their example (providers/messages.js on strict chat templates, sidepanel.js on mid-stream error chunks) were reworded without it.
+- **Tests.** `test-models` now asserts the exact four-model catalog, that no provider other than DeepSeek or Groq remains, and that all four historical OpenRouter ids fall back to the default model instead of resolving. `test-openai-compatible` drops the free-route and no-endpoints cases, keeps the Groq retirement shapes plus one in-stream decommissioned case, and runs its Retry-After matrix over the two remaining providers. `test-chrome-browser` checks the provider set in a real Chrome. The three suites that merely carried an `openrouterApiKey` in their fixture storage no longer do. 34 Node suites, 9 e2e suites, and both real-Chrome suites pass.
+- Build bumped to 1.10.190.
+
+## Rate-limit errors show the remaining quota and the reset time (v1.10.189)
+
+- A free OpenRouter request can be refused with HTTP 429 and the bare body "Provider returned error", which the panel passed through as-is: it did not say whether waiting a minute or a day would help. OpenRouter attaches its own quota counters to that 429 (`X-RateLimit-Limit`, `X-RateLimit-Remaining`, and `X-RateLimit-Reset`, in milliseconds since the Unix epoch), so `providerHttpError` now appends them: `HTTP 429 Provider returned error (0 of 20 requests left in this window.) The window resets at 09:41.`
+- Two new localized keys (`bg_error_rateLimitQuota_template`, `bg_error_rateLimitReset_template`) in all six languages. The reset instant is formatted in the reader's own clock and locale; a window ending on another day adds the date, since "00:00" alone reads like a minute away.
+- The clause is only added to a 429, only when both counters are numeric, and only for a reset timestamp that is numeric, in the future and within seven days — a seconds count, a stale value or junk adds nothing. A response without the headers keeps exactly the previous message, and a stubbed `Headers` object that throws degrades to the plain message instead of failing.
+- This does not change the limit: OpenRouter's free-model cap is 20 requests/minute and 50/day below $10 of purchased credits, 1000/day at or above it.
+- Tests: `test-openai-compatible` covers both headers, headers absent, one counter missing, four invalid reset values, a throwing `Headers`, the localized clause, the pairing with the retired-model message, and a non-429 response that carries the same headers.
+- Build bumped to 1.10.189.
+
+## OpenRouter free slot moves to a live free model (v1.10.188)
+
+- OpenRouter retired the pinned `deepseek/deepseek-v4.1-flash-1017:free` route. Every request now fails with HTTP 404 "This model is unavailable for free. The paid version is available now - use this slug instead: deepseek/deepseek-v4.1-flash-1017". The v1.10.187 change only surfaces that provider message verbatim; it did not cause it.
+- Checked against OpenRouter's public catalog (`GET /api/v1/models`, 2026-12-12): 466 models, 11 with a `:free` route, and no DeepSeek model among them. The pinned slug is gone, not temporarily unavailable.
+- The OpenRouter entry now points at `google/gemma-4-31b-it:free` — 262,144-token context, 32,768 output tokens, text and image input, so the slot keeps its vision capability. The dropdown label becomes "OpenRouter: Gemma 4 31B (Free)" and the model id `openrouter-gemma-4-31b-free`.
+- The removed id `openrouter-deepseek-v4.1-flash-1017-free`, plus the older `openrouter-free` and `openrouter-free-auto`, stay in `MODEL_ALIASES` and now resolve to the new slot. Without that alias the removed id would resolve to the DEFAULT model — DeepSeek — and silently re-route a saved OpenRouter conversation to a different vendor.
+- `docs/features.md` no longer lists the OpenRouter model among the `vision: false` ones; the two Groq GPT-OSS models remain.
+- Tests: `test-models` and `test-chrome-browser` assert the new slug, provider, vision capability, alias resolution for all three legacy ids, and the absence of an output-token cap.
+- Build bumped to 1.10.188.
+
 ## OpenRouter free-route error handling (v1.10.187)
 
 - Corrected the OpenRouter request comment: the DeepSeek entry uses its explicitly pinned `deepseek/deepseek-v4.1-flash-1017:free` slug, not the automatic `openrouter/free` router.

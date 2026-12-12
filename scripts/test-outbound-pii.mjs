@@ -11,7 +11,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PII = ["jane.doe@example.com", "+1 415 555 0132", "4111 1111 1111 1111", "sk-abcdefghijklmnopqrstuvwx1234567890"];
 const piiText = `Contact jane.doe@example.com or +1 415 555 0132, card 4111 1111 1111 1111, key sk-abcdefghijklmnopqrstuvwx1234567890.`;
 
-const store = { apiKey: "k", tavilyApiKey: "tvly-test", groqApiKey: "k", openrouterApiKey: "k", language: "en" };
+const store = { apiKey: "k", tavilyApiKey: "tvly-test", groqApiKey: "k", language: "en" };
 const bodies = [];
 const listeners = {};
 const ev = (name) => ({ addListener: (fn) => { (listeners[name] ||= []).push(fn); } });

@@ -1795,7 +1795,7 @@ function handlePortMessage(msg) {
     }
     case "ERROR": {
       flushStreamingRender();
-      // A mid-stream failure (e.g. OpenRouter's in-stream {"error":...}) can
+      // A mid-stream failure (an in-stream {"error":...} chunk) can
       // arrive after visible text has already streamed in. Keep that partial
       // reply as a finished assistant turn - exactly what the worker-recycle
       // recovery in connectPort()'s onDisconnect does - instead of deleting

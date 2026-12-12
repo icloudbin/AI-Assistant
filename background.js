@@ -8,7 +8,7 @@ import { checkImageUrl, checkReplyImageUrl } from "./url-safety.js";
 import { redactOutbound, createRedactionSession, restoreNamePlaceholders, placeholderMapFromSession, PII_FILTER_STORAGE_KEY } from "./privacy/pii-filter.js";
 import { prepareLineTranslation, numberedBatches, LineTranslator } from "./translate-lines.js";
 import { chooseTranslationSelection } from "./translation-selection.js";
-import { streamDeepSeek, streamGroq, streamOpenRouter, classifyProviderFailure, readBoundedText } from "./providers/openai-compatible.js";
+import { streamDeepSeek, streamGroq, classifyProviderFailure, readBoundedText } from "./providers/openai-compatible.js";
 import { factCheckLanguageInstruction, untrustedBoundary, newBoundaryId } from "./providers/messages.js";
 import { normalizeAttachments } from "./attachments.js";
 import { isAutoWebResearchEnabled } from "./auto-web-research.js";
@@ -600,7 +600,6 @@ chrome.runtime.onConnect.addListener((port) => {
 
       if (
         model.provider !== "deepseek" &&
-        model.provider !== "openrouter" &&
         model.provider !== "groq"
       ) {
         throw new Error(t(lang, "bg_error_unsupportedProvider_template", { provider: model.provider }));
@@ -794,8 +793,6 @@ chrome.runtime.onConnect.addListener((port) => {
         try {
           if (model.provider === "deepseek") {
             await streamDeepSeek(model, q, pc, requestHistory, normalizedImages, attemptCtx);
-          } else if (model.provider === "openrouter") {
-            await streamOpenRouter(model, q, pc, requestHistory, normalizedImages, attemptCtx);
           } else if (model.provider === "groq") {
             await streamGroq(model, q, pc, requestHistory, normalizedImages, attemptCtx);
           }
@@ -931,14 +928,14 @@ chrome.runtime.onConnect.addListener((port) => {
       let errorText = err?.message || String(err);
       // Two different hints for two different failures (F4) - one combined
       // regex used to send every refusal to the "page too large" advice, but
-      // Groq's OTPM 429 BEGINS "Request too large" and a bare OpenRouter quota
-      // 429 has nothing to do with the page. classifyProviderFailure() sorts
-      // provider errors into "rate" (wait a minute / wait for the quota reset,
-      // or switch models - valid for translations too: their bounded batches
-      // can still hit the limiter after their own retries) and "size" (send
-      // less page - only meaningful when a page was actually sent, and never
-      // for translations' bounded batches). Tavily errors are excluded from
-      // both: a Tavily 429/5xx ("rate limit exceeded" in its body) is about
+      // Groq's OTPM 429 BEGINS "Request too large", so classifying by text
+      // alone sent a quota refusal to the wrong advice. classifyProviderFailure()
+      // sorts provider errors into "rate" (wait a minute / wait for the quota
+      // reset, or switch models - valid for translations too: their bounded
+      // batches can still hit the limiter after their own retries) and "size"
+      // (send less page - only meaningful when a page was actually sent, and
+      // never for translations' bounded batches). Tavily errors are excluded
+      // from both: a Tavily 429/5xx ("rate limit exceeded" in its body) is about
       // the search service, not the model, and neither hint would fit.
       const failureClass = /^Tavily\b/i.test(errorText) ? null : classifyProviderFailure(errorText);
       if (failureClass === "rate" || (failureClass === "size" && !requestWasTranslation && pageSentChars > 0)) {

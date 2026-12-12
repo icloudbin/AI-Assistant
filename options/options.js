@@ -35,7 +35,6 @@ import { PROVIDER_NAMES, dropOverlongPrompt, planSettingsImport, approvedSetting
 import { isAutoWebResearchEnabled } from "../auto-web-research.js";
 
 const apiKeyInput = document.getElementById("apiKey");
-const openrouterApiKeyInput = document.getElementById("openrouterApiKey");
 const groqApiKeyInput = document.getElementById("groqApiKey");
 const tavilyApiKeyInput = document.getElementById("tavilyApiKey");
 const customPromptInput = document.getElementById("customPrompt");
@@ -243,14 +242,12 @@ async function loadSavedApiSettings() {
   await restoreSettingsFromBackupOnce();
   const {
     apiKey,
-    openrouterApiKey,
     groqApiKey,
     groqKey,
     tavilyApiKey,
     customPrompt,
   } = await chrome.storage.local.get([
     "apiKey",
-    "openrouterApiKey",
     "groqApiKey",
     "groqKey",
     "tavilyApiKey",
@@ -258,7 +255,6 @@ async function loadSavedApiSettings() {
   ]);
 
   apiKeyInput.value = apiKey || "";
-  openrouterApiKeyInput.value = openrouterApiKey || "";
   groqApiKeyInput.value = groqApiKey || groqKey || "";
   tavilyApiKeyInput.value = tavilyApiKey || "";
   customPromptInput.value = customPrompt || "";
@@ -273,7 +269,6 @@ document.getElementById("save").addEventListener("click", async (event) => {
   event.preventDefault();
 
   const key = apiKeyInput.value.trim();
-  const openrouterKey = openrouterApiKeyInput.value.trim();
   const groqKey = groqApiKeyInput.value.trim();
   const tavilyKey = tavilyApiKeyInput.value.trim();
   const customPrompt = customPromptInput.value.trim();
@@ -281,7 +276,6 @@ document.getElementById("save").addEventListener("click", async (event) => {
   try {
     const settingsToSave = {
       apiKey: key,
-      openrouterApiKey: openrouterKey,
       groqApiKey: groqKey,
       // Keep the legacy key name in sync so older installed builds can still read it.
       groqKey,
@@ -298,7 +292,7 @@ document.getElementById("save").addEventListener("click", async (event) => {
     // Verify the write immediately. This makes a broken Save operation visible
     // instead of showing "Saved" when the value was not actually persisted.
     const saved = await chrome.storage.local.get([
-      "apiKey",      "openrouterApiKey",
+      "apiKey",
       "groqApiKey",
       "groqKey",
       "tavilyApiKey",
@@ -937,7 +931,6 @@ loadTheme().catch((err) => {
 // plaintext files (format version 1) that carry them in `settings`.
 const SETTINGS_BACKUP_SECRET_KEYS = [
   "apiKey",
-  "openrouterApiKey",
   "groqApiKey",
   "tavilyApiKey",
 ];
@@ -1032,7 +1025,6 @@ async function exportSettings() {
       // the restore-after-reinstall then had no keys at all.
       const inputValues = {
         apiKey: apiKeyInput.value.trim(),
-        openrouterApiKey: openrouterApiKeyInput.value.trim(),
         groqApiKey: groqApiKeyInput.value.trim(),
         tavilyApiKey: tavilyApiKeyInput.value.trim(),
       };

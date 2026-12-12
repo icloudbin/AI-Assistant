@@ -382,7 +382,9 @@ const RULES = [
   [/\bgithub_pat_[A-Za-z0-9_]{40,}\b/g, "[API_KEY]"],
   [/\bxox[abprs]-[A-Za-z0-9-]{10,}\b/g, "[API_KEY]"],
   [/\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b/g, "[API_KEY]"],
-  [/\bsk-(?:ant-|or-v1-|proj-)?[A-Za-z0-9_-]{20,}\b/g, "[API_KEY]"],
+  // `sk-` covers OpenAI, Anthropic (sk-ant-), project keys (sk-proj-) and any
+  // other vendor's hyphenated variant, because the body class accepts hyphens.
+  [/\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}\b/g, "[API_KEY]"],
   [/\bgsk_[A-Za-z0-9]{20,}\b/g, "[API_KEY]"],
   [/\btvly-[A-Za-z0-9_-]{16,}\b/g, "[API_KEY]"],
   // Developer-platform tokens with a fixed prefix: HuggingFace (hf_), npm

@@ -12,7 +12,6 @@ import {
 const sampleSecrets = {
   apiKey: "sk-test-deepseek-1234567890",
   groqApiKey: "gsk_test_groq_0987654321",
-  openrouterApiKey: "sk-or-v1-abcdef",
   tavilyApiKey: "tvly-test-112233",
 };
 

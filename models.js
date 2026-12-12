@@ -26,8 +26,8 @@ export function cutAtCodePointBoundary(text, max) {
 }
 
 // maxPageChars: cap on the current-page text sent with a request (about 4
-// characters per token). Free tiers (Groq, OpenRouter free) reject or
-// rate-limit large requests, so they get a much smaller budget than DeepSeek.
+// characters per token). Groq's free tier rejects or rate-limits large
+// requests, so it gets a much smaller budget than DeepSeek.
 //
 // maxOutputTokens: sent to Groq as max_completion_tokens (streamGroq). Without
 // it Groq caps a reply at a small per-model default and cuts it off mid-answer:
@@ -46,14 +46,12 @@ export const MODELS = [
   { id: "groq-gpt-oss-120b", label: "Groq: GPT-OSS 120B", provider: "groq", apiModel: "openai/gpt-oss-120b", vision: false, maxOutputTokens: 65536, maxPageChars: 24000 },
   // Preview model (Groq docs: evaluation only, can be changed or removed at
   // short notice). `preview: true` labels it in the dropdown, and a retirement
-  // (404 model_not_found / model_decommissioned, or the free router's
-  // "no allowed providers") maps to an actionable localized error instead of
-  // the raw HTTP excerpt - see isModelUnavailableError() in
-  // providers/openai-compatible.js. The default model is production, so an
-  // unknown ID never silently lands here.
+  // (404 model_not_found / model_decommissioned) maps to an actionable
+  // localized error instead of the raw HTTP excerpt - see
+  // isModelUnavailableError() in providers/openai-compatible.js. The default
+  // model is production, so an unknown ID never silently lands here.
   { id: "groq-qwen3.8-27b", label: "Groq: Qwen 3.8 27B", provider: "groq", apiModel: "qwen/qwen3.8-27b", preview: true, maxPageChars: 24000 },
   { id: "groq-gpt-oss-20b", label: "Groq: GPT-OSS 20B", provider: "groq", apiModel: "openai/gpt-oss-20b", vision: false, maxOutputTokens: 65536, maxPageChars: 24000 },
-  { id: "openrouter-deepseek-v4.1-flash-1017-free", label: "OpenRouter: DeepSeek V4.1 Flash 1017 (Free)", provider: "openrouter", apiModel: "deepseek/deepseek-v4.1-flash-1017:free", maxPageChars: 24000 },
 ];
 
 // UI helper: tolerant lookup. Resolves legacy IDs and falls back to the default
@@ -73,11 +71,11 @@ export function findKnownModel(id) {
 }
 
 // Whether the model accepts image input. Models are assumed to support it
-// unless the catalog says `vision: false` (both GPT-OSS models and the
-// OpenRouter free model are text-only - GPT-OSS rejects multipart content
-// with HTTP 400 "messages[0].content must be a string"). Qwen 3.8 27B is
-// natively multimodal: verified live 2026-11-07, a data-URL image_url part
-// came back HTTP 200 and was read correctly, so it has no vision flag.
+// unless the catalog says `vision: false` (both GPT-OSS models are text-only -
+// they reject multipart content with HTTP 400 "messages[0].content must be a
+// string"). Qwen 3.8 27B is natively multimodal: verified live 2026-11-07, a
+// data-URL image_url part came back HTTP 200 and was read correctly, so it has
+// no vision flag.
 export function modelSupportsVision(model) {
   return model?.vision !== false;
 }
@@ -86,8 +84,6 @@ export function modelSupportsVision(model) {
 const MODEL_ALIASES = {
   "deepseek-v4.1-flash": "deepseek-flash",
   "deepseek-v4-flash": "deepseek-flash",
-  "openrouter-free": "openrouter-deepseek-v4.1-flash-1017-free",
-  "openrouter-free-auto": "openrouter-deepseek-v4.1-flash-1017-free",
 };
 export function resolveModelId(id) {
   if (!id) return MODELS[0].id;

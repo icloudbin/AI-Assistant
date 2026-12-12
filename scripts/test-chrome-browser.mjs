@@ -474,17 +474,16 @@ async function main() {
         (async () => {
           const { MODELS } = await import("/models.js");
           const qwen = MODELS.find(m => m.id === "groq-qwen3.8-27b");
-          const openrouter = MODELS.find(m => m.id === "openrouter-free-auto");
           return {
             qwenVision: qwen?.vision,
-            openrouterVision: openrouter?.vision,
+            providers: [...new Set(MODELS.map(m => m.provider))],
           };
         })()
       `);
 
       assert.equal(modelsResult.qwenVision, undefined, "groq-qwen3.8-27b must accept images (live-verified 2026-11-07, no vision flag)");
-      assert.equal(modelsResult.openrouterVision, false, "openrouter-free-auto must have vision: false");
-      recordPass("Fix #7 (Models Vision Metadata)", "groq-qwen3.8-27b image-capable (no vision flag) and openrouter-free-auto vision: false in Chrome");
+      assert.deepEqual(modelsResult.providers.sort(), ["deepseek", "groq"], "only DeepSeek and Groq remain after OpenRouter's removal");
+      recordPass("Fix #7 (Models Vision Metadata)", "groq-qwen3.8-27b is image-capable (no vision flag) and the catalog holds only DeepSeek and Groq in Chrome");
     } catch (err) {
       recordFail("Fix #7 Models Vision", err);
     }

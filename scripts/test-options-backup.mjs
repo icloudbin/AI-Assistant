@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { LANGUAGE_STORAGE_KEY, AUTO_WEB_RESEARCH_KEY } from "../storage-keys.js";
 
-const SETTINGS_BACKUP_SECRET_KEYS = ["apiKey", "groqApiKey", "openrouterApiKey", "tavilyApiKey"];
+const SETTINGS_BACKUP_SECRET_KEYS = ["apiKey", "groqApiKey", "tavilyApiKey"];
 const SETTINGS_BACKUP_PLAIN_KEYS = [
   "customPrompt",
   LANGUAGE_STORAGE_KEY,

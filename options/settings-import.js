@@ -19,8 +19,8 @@ import {
 } from "../storage-keys.js";
 import { MAX_CUSTOM_PROMPT_CHARS } from "../models.js";
 
-export const SECRET_KEYS = ["apiKey", "openrouterApiKey", "groqApiKey", "tavilyApiKey"];
-export const PROVIDER_NAMES = { apiKey: "DeepSeek", openrouterApiKey: "OpenRouter", groqApiKey: "Groq", tavilyApiKey: "Tavily" };
+export const SECRET_KEYS = ["apiKey", "groqApiKey", "tavilyApiKey"];
+export const PROVIDER_NAMES = { apiKey: "DeepSeek", groqApiKey: "Groq", tavilyApiKey: "Tavily" };
 
 // key -> how the CURRENT stored value reads when it is absent, and whether
 // "on" is the safe direction. A stored `false` / `true` is explicit; the

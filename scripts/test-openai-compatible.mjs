@@ -4,7 +4,7 @@
 // integration-tested in the browser; here the shared machinery is driven
 // with synthetic Response bodies. Run:  node scripts/test-openai-compatible.mjs
 import assert from "node:assert/strict";
-import { readSse, openAICompatibleStreamError, providerHttpError, extractOpenAIDelta, fetchWithHeadersTimeout, streamGroq, streamDeepSeek, streamOpenRouter, readBoundedText, isModelUnavailableError, isFreeModelUnavailableError, classifyProviderFailure, STREAM_MAX_BYTES, STREAM_MAX_REASONING_CHARS } from "../providers/openai-compatible.js";
+import { readSse, openAICompatibleStreamError, providerHttpError, extractOpenAIDelta, fetchWithHeadersTimeout, streamGroq, streamDeepSeek, readBoundedText, isModelUnavailableError, classifyProviderFailure, STREAM_MAX_BYTES, STREAM_MAX_REASONING_CHARS } from "../providers/openai-compatible.js";
 // Namespace import for the Retry-After parser, so a build without it fails
 // the first assertion below instead of crashing the whole file at load time.
 import * as provider from "../providers/openai-compatible.js";
@@ -422,6 +422,77 @@ assert.equal(openAICompatibleStreamError({ error: { code: 500 } }), '{"code":500
   assert.match(await providerHttpError(resp), /^HTTP 500 .*broken/, "invalid JSON falls back to the raw excerpt");
 }
 
+// ---------- providerHttpError: quota headers on a 429 ----------
+// A provider may attach X-RateLimit-Limit / -Remaining / -Reset to its 429; read
+// them so "HTTP 429 Provider returned error" says how much is left and when the
+// window reopens. The reset header is a millisecond epoch, and the rendered
+// time is the reader's own clock.
+{
+  const now = Date.now();
+  const resetMs = now + 90 * 1000;
+  const headersFor = (map) => ({ get: (name) => map[String(name).toLowerCase()] ?? null });
+  const quota429 = (map, body = '{"error":{"message":"Provider returned error"}}') => ({
+    status: 429,
+    headers: headersFor(map),
+    text: async () => body,
+  });
+
+  const withBoth = await providerHttpError(
+    quota429({ "x-ratelimit-limit": "20", "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(resetMs) }),
+    "en"
+  );
+  assert.match(withBoth, /^HTTP 429 Provider returned error/, "the provider message is kept");
+  assert.match(withBoth, /\(0 of 20 requests left in this window\.\)/, "remaining/limit shown");
+  assert.match(withBoth, /The window resets at \d{2}:\d{2}/, "reset clock time shown");
+
+  // A header-less 429 keeps exactly the old message: no empty parentheses.
+  assert.equal(
+    await providerHttpError(quota429({}), "en"),
+    "HTTP 429 Provider returned error",
+    "a 429 without quota headers is unchanged"
+  );
+  // A stub whose headers throw must not break error building.
+  assert.equal(
+    await providerHttpError({ status: 429, headers: { get: () => { throw new Error("nope"); } }, text: async () => "busy" }, "en"),
+    "HTTP 429 busy",
+    "an unusable Headers object degrades to the plain message"
+  );
+  // Only one counter present -> the pair is not shown (it would read "0 of ?").
+  assert.equal(
+    await providerHttpError(quota429({ "x-ratelimit-remaining": "0" }), "en"),
+    "HTTP 429 Provider returned error",
+    "remaining without limit adds nothing"
+  );
+  // Non-numeric or implausible resets are ignored rather than rendered.
+  for (const bad of ["soon", "0", String(now - 60_000), String(now + 9 * 24 * 60 * 60 * 1000)]) {
+    assert.equal(
+      await providerHttpError(quota429({ "x-ratelimit-reset": bad }), "en"),
+      "HTTP 429 Provider returned error",
+      `reset header ${JSON.stringify(bad)} is ignored`
+    );
+  }
+
+  // The detail is localized, and also lands on a 429 model-unavailable error.
+  const zh = await providerHttpError(
+    quota429({ "x-ratelimit-limit": "20", "x-ratelimit-remaining": "3" }),
+    "zh-CN"
+  );
+  assert.match(zh, /本窗口还剩 3\/20 次请求/, "the quota clause is localized");
+  const unavailable = await providerHttpError(
+    quota429({ "x-ratelimit-limit": "20", "x-ratelimit-remaining": "0" }, '{"error":{"message":"model_not_found"}}'),
+    "en"
+  );
+  assert.match(unavailable, /currently unavailable/i, "the retired-model mapping still applies");
+  assert.match(unavailable, /\(0 of 20 requests left/, "...and carries the quota detail");
+
+  // Other statuses never gain the clause (a 500 body sometimes mentions quotas).
+  const serverError = await providerHttpError(
+    { status: 500, headers: headersFor({ "x-ratelimit-limit": "20", "x-ratelimit-remaining": "0" }), text: async () => "gateway broke" },
+    "en"
+  );
+  assert.equal(serverError, "HTTP 500 gateway broke", "non-429 responses are untouched");
+}
+
 // ---------- reasoning_content / reasoning stream support ----------
 // extractOpenAIDelta still PARSES reasoning fields, but readSse drops them for
 // EVERY request (v1.10.126): the conversation box shows only the final result.
@@ -639,7 +710,7 @@ assert.equal(openAICompatibleStreamError({ error: { code: 500 } }), '{"code":500
     const { resp } = sse(['data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n']);
     return { ...resp, ok: true, status: 200, headers: { get: () => "text/event-stream" } };
   };
-  globalThis.chrome = { storage: { local: { get: async () => ({ groqApiKey: "gsk_k", apiKey: "k", openrouterApiKey: "k", customPrompt: "RAW-SECRET jane@example.com" }) } } };
+  globalThis.chrome = { storage: { local: { get: async () => ({ groqApiKey: "gsk_k", apiKey: "k", customPrompt: "RAW-SECRET jane@example.com" }) } } };
   try {
     const groq = MODELS.find((m) => m.provider === "groq");
     const ctx = makeCtx();
@@ -659,20 +730,13 @@ assert.equal(openAICompatibleStreamError({ error: { code: 500 } }), '{"code":500
 }
 
 // ---------- retired-model errors map to one actionable, localized message ----------
-// Groq can retire preview models at short notice (qwen3.8-27b IS one), and the
-// OpenRouter free router fails in-stream with "No allowed providers...". All
-// such shapes become bg_error_modelUnavailable; ordinary errors keep their raw
+// Groq can retire preview models at short notice (qwen3.8-27b IS one). Such
+// shapes become bg_error_modelUnavailable; ordinary errors keep their raw
 // (bounded) form.
 {
   // isModelUnavailableError: the recognized shapes...
   assert.equal(isModelUnavailableError('The model `qwen/qwen3.8-27b` does not exist or you do not have access to it.'), true, "Groq 404 message shape");
   assert.equal(isModelUnavailableError("model_decommissioned"), true, "Groq decommissioned code");
-  assert.equal(isModelUnavailableError("No allowed providers are available for the selected model."), true, "OpenRouter free-router in-stream shape");
-  assert.equal(isModelUnavailableError("No endpoints found for openrouter/free."), true, "OpenRouter no-endpoint shape");
-  const openRouterFreeUnavailable = "This model is unavailable for free. The paid version is available now - use this slug instead: deepseek/deepseek-v4.1-flash-1017";
-  assert.equal(isFreeModelUnavailableError(openRouterFreeUnavailable), true, "OpenRouter explicit free-route-unavailable message");
-  assert.equal(isModelUnavailableError(openRouterFreeUnavailable), true, "free-route-unavailable is classified as model unavailable");
-  assert.equal(isFreeModelUnavailableError("The model is currently unavailable."), false, "generic unavailable message is not a free-route error");
   assert.equal(isModelUnavailableError("model_not_found"), true, "bare model_not_found code");
   // ...and what must stay untouched: rate limits, quotas, ordinary failures.
   assert.equal(isModelUnavailableError("Request too large for model `qwen/qwen3.8-27b` ... on output tokens per minute (OTPM): Limit 1000"), false, "OTPM 429 is NOT a retirement");
@@ -685,45 +749,17 @@ assert.equal(openAICompatibleStreamError({ error: { code: 500 } }), '{"code":500
   const groq404 = { status: 404, text: async () => '{"error":{"message":"The model `qwen/qwen3.8-27b` does not exist or you do not have access to it.","type":"invalid_request_error","code":"model_not_found"}}' };
   assert.match(await providerHttpError(groq404, "en"), /currently unavailable/i, "Groq 404 model_not_found maps to the localized unavailable error");
   assert.doesNotMatch(await providerHttpError(groq404, "en"), /HTTP 404/, "the raw excerpt is replaced, not prefixed");
-  // OpenRouter free-route HTTP 404 preserves the original explanation and paid slug.
-  const openrouterFree404 = { status: 404, text: async () => JSON.stringify({ error: { message: openRouterFreeUnavailable } }) };
-  const openrouterFree404Message = await providerHttpError(openrouterFree404, "en");
-  assert.match(openrouterFree404Message, /^HTTP 404 This model is unavailable for free\./, "OpenRouter free-route HTTP error retains its original explanation");
-  assert.match(openrouterFree404Message, /deepseek\/deepseek-v4\.1-flash-1017$/, "OpenRouter free-route error retains the suggested paid slug");
-  assert.doesNotMatch(openrouterFree404Message, /currently unavailable - the provider may have retired it/i, "free-route error is not replaced with the generic retired-model message");
   // ...an ordinary HTTP error keeps the raw form (lang optional, as called by tests).
   assert.match(await providerHttpError({ status: 502, text: async () => "bad gateway" }), /^HTTP 502 bad gateway$/, "ordinary HTTP error keeps the raw form");
 
-  // readSse: the OpenRouter free router reports the failure in-stream on HTTP 200.
+  // readSse: an in-stream retirement shape maps to the localized message.
   {
     const ctx = makeCtx();
-    const { resp } = sse(['data: {"error":{"message":"No allowed providers are available for the selected model."}}\n\n']);
+    const { resp } = sse(['data: {"error":{"message":"model_decommissioned"}}\n\n']);
     await assert.rejects(
       readSse(resp, extractOpenAIDelta, ctx, openAICompatibleStreamError),
       /currently unavailable/i,
-      "in-stream no-providers error maps to the localized unavailable error"
-    );
-  }
-  // readSse: the same router can also return a 200 JSON error body.
-  {
-    const ctx = makeCtx();
-    const body = new TextEncoder().encode('{"error":{"message":"No endpoints found for openrouter/free."}}');
-    const stream = new ReadableStream({ start(c) { c.enqueue(body); c.close(); } });
-    const resp = { body: stream, headers: { get: () => "application/json" } };
-    await assert.rejects(
-      readSse(resp, extractOpenAIDelta, ctx, openAICompatibleStreamError),
-      /currently unavailable/i,
-      "a 200 JSON no-endpoints error body maps to the localized unavailable error"
-    );
-  }
-  // readSse: the explicit free-route error is preserved verbatim in HTTP 200 SSE.
-  {
-    const ctx = makeCtx();
-    const { resp } = sse([`data: ${JSON.stringify({ error: { message: openRouterFreeUnavailable } })}\n\n`]);
-    await assert.rejects(
-      readSse(resp, extractOpenAIDelta, ctx, openAICompatibleStreamError),
-      (err) => err.message === openRouterFreeUnavailable,
-      "in-stream free-route error preserves the provider explanation and paid slug"
+      "in-stream decommissioned error maps to the localized unavailable error"
     );
   }
   // readSse: an ordinary in-stream error is NOT rewritten.
@@ -736,8 +772,8 @@ assert.equal(openAICompatibleStreamError({ error: { code: 500 } }), '{"code":500
 
 // ---------- classifyProviderFailure: rate vs size (background.js hint) ----------
 // One combined hint regex used to send every refusal to the "page too large"
-// advice; Groq's OTPM 429 BEGINS "Request too large" and a bare OpenRouter
-// quota 429 has nothing to do with the page, so the classes are split.
+// advice; Groq's OTPM 429 BEGINS "Request too large", so classifying by text
+// alone sent a quota refusal to the wrong advice. The classes are split.
 {
   assert.equal(
     classifyProviderFailure('HTTP 429 Request too large for model `qwen/qwen3.8-27b` in organization `o` service tier `on_demand` on output tokens per minute (OTPM): Limit 1000, Requested 2048.'),
@@ -861,7 +897,7 @@ assert.equal(openAICompatibleStreamError({ error: { code: 500 } }), '{"code":500
   const originalChrome = globalThis.chrome;
   globalThis.chrome = {
     runtime: { getURL: () => "chrome-extension://test/" },
-    storage: { local: { get: async () => ({ apiKey: "sk_test", groqApiKey: "gsk_test", openrouterApiKey: "sk-or-test" }) } },
+    storage: { local: { get: async () => ({ apiKey: "sk_test", groqApiKey: "gsk_test" }) } },
   };
   const refuse = (status, retryAfter, body = '{"error":{"message":"slow down"}}') => async () => ({
     ok: false,
@@ -874,7 +910,6 @@ assert.equal(openAICompatibleStreamError({ error: { code: 500 } }), '{"code":500
     DeepSeek: () => streamDeepSeek(findKnownModel("deepseek-flash"), "q", null, [], [], makeCtx()),
     // gpt-oss declares an output cap: its plain 429 takes the pre-read path
     Groq: () => streamGroq(findKnownModel("groq-gpt-oss-120b"), "q", null, [], [], makeCtx()),
-    OpenRouter: () => streamOpenRouter(findKnownModel("openrouter-free-auto"), "q", null, [], [], makeCtx()),
   };
   try {
     for (const [name, run] of Object.entries(runners)) {

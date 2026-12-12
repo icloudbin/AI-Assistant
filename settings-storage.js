@@ -31,11 +31,16 @@ const SETTINGS_RECORD_KEY = "user-settings";
 // Credentials. Never written to, and never restored from, the IndexedDB mirror.
 export const SECRET_SETTING_KEYS = [
   "apiKey",
-  "openrouterApiKey",
   "groqApiKey",
   "groqKey", // legacy alias of groqApiKey
   "tavilyApiKey",
 ];
+
+// Secrets for providers that were removed from the extension. They are not
+// live credentials any more, but an older build may have mirrored one into the
+// IndexedDB record, and a retired provider's key must not sit there forever:
+// the scrub deletes these too. They are never restored or written.
+export const RETIRED_SECRET_KEYS = ["openrouterApiKey"];
 
 export const PERSISTED_SETTING_KEYS = [
   "customPrompt",
@@ -125,10 +130,12 @@ export async function saveSettingsBackup(values) {
   }
 }
 
-// Removes credentials that older builds mirrored into the IndexedDB record.
-// Only writes when something is actually there, so it is a no-op afterwards.
+// Removes credentials that older builds mirrored into the IndexedDB record,
+// including keys of retired providers. Only writes when something is actually
+// there, so it is a no-op afterwards.
 export async function scrubSecretsFromBackup() {
   const db = await openDatabase();
+  const allSecrets = [...SECRET_SETTING_KEYS, ...RETIRED_SECRET_KEYS];
   try {
     return await new Promise((resolve, reject) => {
       // Same single-transaction read-modify-write shape as saveSettingsBackup.
@@ -137,12 +144,12 @@ export async function scrubSecretsFromBackup() {
       const getReq = store.get(SETTINGS_RECORD_KEY);
       getReq.onsuccess = () => {
         const current = getReq.result || {};
-        if (!SECRET_SETTING_KEYS.some((key) => Object.prototype.hasOwnProperty.call(current, key))) {
+        if (!allSecrets.some((key) => Object.prototype.hasOwnProperty.call(current, key))) {
           resolve(false);
           return;
         }
         const next = { ...current };
-        for (const key of SECRET_SETTING_KEYS) delete next[key];
+        for (const key of allSecrets) delete next[key];
         store.put(next, SETTINGS_RECORD_KEY);
       };
       tx.oncomplete = () => resolve(true);
@@ -168,11 +175,12 @@ export async function getSettingsBackup() {
 export async function restoreSettingsFromBackup() {
   try {
     // One-time cleanups of keys left behind by older builds: the Gemini API
-    // key (Gemini is no longer a supported provider), the v1.10.112-113
+    // key (Gemini is no longer a supported provider), the OpenRouter API key
+    // (OpenRouter is no longer a supported provider), the v1.10.112-113
     // translation term list (feature removed in v1.10.114 - brand/technical
     // terms are kept in the original by the translation instructions alone) and
     // the "current conversation" pointer (written on every save, never read).
-    const LEGACY_KEYS = ["geminiApiKey", "translationTerms", "currentConversationId"];
+    const LEGACY_KEYS = ["geminiApiKey", "openrouterApiKey", "translationTerms", "currentConversationId"];
     const [local, backup] = await Promise.all([
       chrome.storage.local.get([...PERSISTED_SETTING_KEYS, ...LEGACY_KEYS]),
       getSettingsBackup(),
@@ -183,7 +191,7 @@ export async function restoreSettingsFromBackup() {
     // One-time cleanup of keys mirrored by earlier builds (the restore loop
     // below only ever touches PERSISTED_SETTING_KEYS, so they are never
     // resurrected even if this scrub fails).
-    if (SECRET_SETTING_KEYS.some((key) => backup[key] !== undefined)) {
+    if ([...SECRET_SETTING_KEYS, ...RETIRED_SECRET_KEYS].some((key) => backup[key] !== undefined)) {
       await scrubSecretsFromBackup().catch(() => {});
     }
     const restored = {};

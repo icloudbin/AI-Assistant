@@ -311,7 +311,7 @@ function buildMessages(question, pageContext, history, customPrompt, images = []
   // Per-request instructions (page-context state, the final language guard and,
   // for translations, the translation protocol) used to be sent as extra
   // `system` messages after the history. Strict chat templates (some Qwen
-  // builds, certain OpenRouter backends) reject a `system` message anywhere but
+  // builds) reject a `system` message anywhere but
   // first, so there is exactly ONE `system` message - the one above - and these
   // go at the very start of the current user turn instead. They are still the
   // freshest thing the model reads before the question, and they come BEFORE

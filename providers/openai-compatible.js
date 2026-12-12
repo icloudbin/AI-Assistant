@@ -1,8 +1,8 @@
 // providers/openai-compatible.js
 //
-// The three OpenAI-Chat-Completions-compatible providers (DeepSeek, Groq,
-// OpenRouter): request construction, the shared SSE reader, and error
-// mapping. Moved verbatim from background.js; the request lifecycle
+// The two OpenAI-Chat-Completions-compatible providers (DeepSeek, Groq):
+// request construction, the shared SSE reader, and error mapping. Moved
+// verbatim from background.js; the request lifecycle
 // (port, abort, keep-alive, retry policy) stays in background.js and hands
 // each provider a `ctx` ({ port, requestId, signal, lang, translateMode,
 // lineTranslator, ... }).
@@ -118,6 +118,61 @@ export function parseRetryAfterMs(headers, now = Date.now()) {
   return Number.isFinite(ms) && ms > 0 ? Math.ceil(ms) : null;
 }
 
+// How much of the quota is left, for a provider that reports its own quota
+// counters. A 429 may carry `X-RateLimit-Limit` (requests allowed in the
+// binding window), `X-RateLimit-Remaining` and `X-RateLimit-Reset` (the
+// window's end, in milliseconds since the Unix epoch). Without them the panel
+// showed only "HTTP 429 Provider returned error", which does not say whether
+// waiting a minute or a day helps. Both clauses are omitted when their headers
+// are absent, so a provider that sends none is unaffected.
+function rateLimitDetail(headers, lang, now = Date.now()) {
+  const read = (name) => {
+    try {
+      const raw = headers?.get?.(name);
+      return typeof raw === "string" && raw.trim() ? raw.trim() : null;
+    } catch {
+      return null; // a stubbed or unusual Headers object must not break the error
+    }
+  };
+  const clauses = [];
+  const limit = read("x-ratelimit-limit");
+  const remaining = read("x-ratelimit-remaining");
+  const numeric = (v) => v !== null && /^\d+$/.test(v);
+  // Both counters describe the same window, so one without the other is not
+  // shown ("0 of ? requests" would read like a bug).
+  if (numeric(limit) && numeric(remaining)) {
+    clauses.push(t(lang, "bg_error_rateLimitQuota_template", { remaining, limit }));
+  }
+  const resetRaw = read("x-ratelimit-reset");
+  if (numeric(resetRaw)) {
+    const resetMs = Number(resetRaw);
+    // Reject a value that is not a plausible upcoming window end: a bare
+    // seconds count, a stale timestamp or junk would only mislead.
+    if (Number.isFinite(resetMs) && resetMs > now && resetMs <= now + 7 * 24 * 60 * 60 * 1000) {
+      clauses.push(t(lang, "bg_error_rateLimitReset_template", { time: formatResetTime(resetMs, lang, now) }));
+    }
+  }
+  return clauses.join(" ");
+}
+
+const RESET_LOCALE = { en: "en-US", "zh-CN": "zh-CN", "zh-TW": "zh-TW", fr: "fr-FR", ja: "ja-JP", es: "es-ES" };
+
+// The reset instant in the reader's own clock; the date is added when the
+// window ends on another day (a daily quota), because "00:00" alone reads like
+// a minute from now.
+function formatResetTime(ms, lang, now) {
+  const date = new Date(ms);
+  const sameDay = date.toDateString() === new Date(now).toDateString();
+  const options = sameDay
+    ? { hour: "2-digit", minute: "2-digit" }
+    : { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" };
+  try {
+    return new Intl.DateTimeFormat(RESET_LOCALE[lang] || "en-US", options).format(date);
+  } catch {
+    return `${String(date.getUTCHours()).padStart(2, "0")}:${String(date.getUTCMinutes()).padStart(2, "0")} UTC`;
+  }
+}
+
 async function providerHttpError(resp, lang, preReadText = null) {
   let body = "";
   try {
@@ -135,32 +190,19 @@ async function providerHttpError(resp, lang, preReadText = null) {
       // Not valid JSON after all: fall through to the raw excerpt.
     }
   }
-  // OpenRouter may return HTTP 404 when a model is listed as free but its
-  // free route is unavailable to this request. Preserve that exact provider
-  // message (including any suggested paid slug) so users can distinguish a
-  // free-tier routing issue from a retired model.
-  if (isFreeModelUnavailableError(body) || isFreeModelUnavailableError(message)) {
-    return `HTTP ${resp.status}${message ? ` ${message.slice(0, 500)}${message.length > 500 ? "…" : ""}` : ""}`;
-  }
-  // Other retired-model responses use one actionable, localized message.
-  if (isModelUnavailableError(body)) return t(lang, "bg_error_modelUnavailable");
-  return `HTTP ${resp.status}${message ? ` ${message.slice(0, 500)}${message.length > 500 ? "…" : ""}` : ""}`;
+  const detail = resp.status === 429 ? rateLimitDetail(resp.headers, lang) : "";
+  const withDetail = (text) => (detail ? `${text} ${detail}` : text);
+  // Retired-model responses use one actionable, localized message.
+  if (isModelUnavailableError(body)) return withDetail(t(lang, "bg_error_modelUnavailable"));
+  return withDetail(`HTTP ${resp.status}${message ? ` ${message.slice(0, 500)}${message.length > 500 ? "…" : ""}` : ""}`);
 }
 
 // Recognizes every provider shape that means "this model is gone or has no
 // active route": Groq's 404 `model_not_found` / `model_decommissioned` codes
-// ("The model `x` does not exist or you do not have access to it."), and the
-// OpenRouter free router's in-stream failures ("No allowed providers are
-// available for the selected model", "No endpoints found for ..."). Deliberately
-// NOT matched: rate-limit and quota errors (429 OTPM, TPM/TPD) - those have
-// their own, size-related guidance in background.js.
-const FREE_MODEL_UNAVAILABLE_RE = /\bunavailable\s+for\s+free\b|\bnot\s+available\s+for\s+free\b/i;
-
-export function isFreeModelUnavailableError(text) {
-  return typeof text === "string" && FREE_MODEL_UNAVAILABLE_RE.test(text);
-}
-
-const MODEL_UNAVAILABLE_RE = /\bmodel_not_found\b|\bmodel_decommissioned\b|\bdoes not exist\b|\bno longer (?:exists?|available|supported)\b|\bhas been (?:decommissioned|retired)\b|\bno allowed providers\b|\bno endpoints found\b|\bunavailable\s+for\s+free\b|\bnot\s+available\s+for\s+free\b/i;
+// ("The model `x` does not exist or you do not have access to it.").
+// Deliberately NOT matched: rate-limit and quota errors (429 OTPM, TPM/TPD) -
+// those have their own, size-related guidance in background.js.
+const MODEL_UNAVAILABLE_RE = /\bmodel_not_found\b|\bmodel_decommissioned\b|\bdoes not exist\b|\bno longer (?:exists?|available|supported)\b|\bhas been (?:decommissioned|retired)\b/i;
 
 export function isModelUnavailableError(text) {
   return typeof text === "string" && MODEL_UNAVAILABLE_RE.test(text);
@@ -173,8 +215,8 @@ export function isModelUnavailableError(text) {
 // "Request too large ... on output tokens per minute (OTPM)" - shrinking the
 // page cannot help there, the model's per-minute OUTPUT budget is the binding
 // constraint. Three classes:
-//   "rate" - the provider's budget: bare HTTP 429 (OpenRouter free daily
-//            quota), "rate limit", quotas, and OUTPUT-token limits (OTPM).
+//   "rate" - the provider's budget: bare HTTP 429, "rate limit", quotas, and
+//            OUTPUT-token limits (OTPM).
 //   "size" - the request itself: HTTP 413, context-window overflow, INPUT
 //            tokens-per-minute refusals (a long page inflates the input),
 //            explicit "reduce the length".
@@ -331,37 +373,6 @@ async function streamGroq(model, question, pageContext, history, images, ctx) {
   await readSse(resp, extractOpenAIDelta, ctx, openAICompatibleStreamError);
 }
 
-// OpenRouter (https://openrouter.ai) is a third-party router, not a model's
-// own native API. This catalog entry deliberately pins the exact model slug
-// (including :free); it does NOT use `openrouter/free` automatic routing.
-// The endpoint is OpenAI-Chat-Completions-compatible, so the request shape
-// and SSE response handling below stay unchanged.
-async function streamOpenRouter(model, question, pageContext, history, images, ctx) {
-  const stored = await chrome.storage.local.get(["openrouterApiKey", "customPrompt"]);
-  // Trim: see streamDeepSeek() - a newline in an imported key breaks the header.
-  const openrouterApiKey = String(stored.openrouterApiKey || "").trim();
-  const customPrompt = customPromptFor(ctx, stored);
-  if (!openrouterApiKey) throw new Error(t(ctx.lang, "bg_error_apiKeyMissing_template", { provider: "OpenRouter" }));
-
-  const resp = await fetchWithHeadersTimeout("https://openrouter.ai/api/v1/chat/completions", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${openrouterApiKey}`,
-      "HTTP-Referer": chrome.runtime.getURL(""),
-      "X-OpenRouter-Title": "AI Assistant",
-    },
-    body: JSON.stringify({
-      model: model.apiModel,
-      messages: buildMessages(question, pageContext, history, customPrompt, images, ctx.lang, ctx.translateMode, { boundaryId: ctx.boundaryId, attachments: ctx.attachments }),
-      stream: true,
-    }),
-  }, ctx);
-  if (!resp.ok) throw preStreamHttpError(await providerHttpError(resp, ctx.lang), resp.status, resp.headers);
-
-  await readSse(resp, extractOpenAIDelta, ctx, openAICompatibleStreamError);
-}
-
 // Extracts content and optional reasoning/thinking deltas from an OpenAI-compatible chunk.
 export function extractOpenAIDelta(json) {
   const choice = json?.choices?.[0];
@@ -371,7 +382,7 @@ export function extractOpenAIDelta(json) {
   return { content, reasoning };
 }
 
-// Shared SSE reader: DeepSeek, Groq and OpenRouter all send
+// Shared SSE reader: DeepSeek and Groq both send
 // "data: {...}\n\n"
 // lines (any named "event:" line is ignored since this reader only inspects
 // lines starting with "data:"); `extractDelta` picks the text out of each
@@ -402,7 +413,7 @@ const STREAM_TOTAL_TIMEOUT_MS = 15 * 60 * 1000;
 // events that carry neither content nor reasoning, which no other limit sees).
 // It must not be the limit that real replies run into: a provider wraps EVERY
 // streamed token in its own envelope (id, model, fingerprint, ... - about
-// 250-320 bytes for the DeepSeek, Groq and OpenRouter chunk shapes), so the old
+// 250-320 bytes for the DeepSeek and Groq chunk shapes), so the old
 // 4 MiB cap held only ~13-17k tokens of reasoning AND answer together - a
 // fifth to a quarter of the 65,536 output tokens the catalog itself asks Groq's
 // GPT-OSS models for - and cut off long answers and reasoning-heavy replies (a model
@@ -515,7 +526,7 @@ async function readSse(resp, extractDelta, ctx, extractError = null) {
     }
     const streamError = extractError?.(json);
     if (streamError) {
-      throw new Error(isFreeModelUnavailableError(streamError) ? streamError : (isModelUnavailableError(streamError) ? t(ctx.lang, "bg_error_modelUnavailable") : streamError));
+      throw new Error(isModelUnavailableError(streamError) ? t(ctx.lang, "bg_error_modelUnavailable") : streamError);
     }
     // finish_reason "length" = the reply hit the output-token limit and was cut
     // off by the server. Without this the answer just stops mid-sentence.
@@ -643,7 +654,7 @@ async function readSse(resp, extractDelta, ctx, extractError = null) {
     try { parsed = JSON.parse(jsonText); } catch {}
     const jsonError = parsed ? (extractError?.(parsed) || "") : "";
     if (jsonError) {
-      throw new Error(isFreeModelUnavailableError(jsonError) ? jsonError : (isModelUnavailableError(jsonError) ? t(ctx.lang, "bg_error_modelUnavailable") : jsonError));
+      throw new Error(isModelUnavailableError(jsonError) ? t(ctx.lang, "bg_error_modelUnavailable") : jsonError);
     }
   }
 
@@ -659,10 +670,9 @@ async function readSse(resp, extractDelta, ctx, extractError = null) {
   if (!sawTerminal) throw new Error(t(ctx.lang, "bg_error_streamCut"));
 }
 
-// OpenAI-compatible providers (DeepSeek, Groq, OpenRouter) can report a failure
-// in the middle of an HTTP 200 stream as {"error": {...}}. OpenRouter's free
-// router does this regularly; without this check such a request just ended with
-// an empty answer and no explanation.
+// An OpenAI-compatible provider can report a failure in the middle of an
+// HTTP 200 stream as {"error": {...}}; without this check such a request just
+// ended with an empty answer and no explanation.
 function openAICompatibleStreamError(json) {
   const error = json?.error;
   if (!error) return "";
@@ -670,4 +680,4 @@ function openAICompatibleStreamError(json) {
   return String(error.message || JSON.stringify(error));
 }
 
-export { providerHttpError, streamDeepSeek, streamGroq, streamOpenRouter, readSse, openAICompatibleStreamError };
+export { providerHttpError, streamDeepSeek, streamGroq, readSse, openAICompatibleStreamError };
