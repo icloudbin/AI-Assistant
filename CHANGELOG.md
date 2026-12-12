@@ -1,5 +1,12 @@
 # Changelog
 
+## OpenRouter DeepSeek V4.1 Flash free endpoint (v1.10.186)
+
+- Replaced OpenRouter's automatic free-model router with the fixed `deepseek/deepseek-v4.1-flash-1017:free` endpoint.
+- Preserved aliases for the previous OpenRouter model IDs so saved settings and conversations continue to resolve.
+- Updated model-catalog regression tests, including image-input support and endpoint selection.
+- Build bumped to 1.10.186.
+
 ## Five fixes from a code-analysis round, and Fact Check stops being filtered (v1.10.185)
 
 Five P2 fixes from the deep analysis of v1.10.184, plus one deliberate behaviour change requested by the user. Each fix has regression tests written red-first (they fail on ab39c29).
