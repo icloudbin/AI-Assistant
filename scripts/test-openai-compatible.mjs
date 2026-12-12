@@ -4,7 +4,7 @@
 // integration-tested in the browser; here the shared machinery is driven
 // with synthetic Response bodies. Run:  node scripts/test-openai-compatible.mjs
 import assert from "node:assert/strict";
-import { readSse, openAICompatibleStreamError, providerHttpError, extractOpenAIDelta, fetchWithHeadersTimeout, streamGroq, streamDeepSeek, streamOpenRouter, readBoundedText, isModelUnavailableError, classifyProviderFailure, STREAM_MAX_BYTES, STREAM_MAX_REASONING_CHARS } from "../providers/openai-compatible.js";
+import { readSse, openAICompatibleStreamError, providerHttpError, extractOpenAIDelta, fetchWithHeadersTimeout, streamGroq, streamDeepSeek, streamOpenRouter, readBoundedText, isModelUnavailableError, isFreeModelUnavailableError, classifyProviderFailure, STREAM_MAX_BYTES, STREAM_MAX_REASONING_CHARS } from "../providers/openai-compatible.js";
 // Namespace import for the Retry-After parser, so a build without it fails
 // the first assertion below instead of crashing the whole file at load time.
 import * as provider from "../providers/openai-compatible.js";
@@ -669,6 +669,10 @@ assert.equal(openAICompatibleStreamError({ error: { code: 500 } }), '{"code":500
   assert.equal(isModelUnavailableError("model_decommissioned"), true, "Groq decommissioned code");
   assert.equal(isModelUnavailableError("No allowed providers are available for the selected model."), true, "OpenRouter free-router in-stream shape");
   assert.equal(isModelUnavailableError("No endpoints found for openrouter/free."), true, "OpenRouter no-endpoint shape");
+  const openRouterFreeUnavailable = "This model is unavailable for free. The paid version is available now - use this slug instead: deepseek/deepseek-v4.1-flash-1017";
+  assert.equal(isFreeModelUnavailableError(openRouterFreeUnavailable), true, "OpenRouter explicit free-route-unavailable message");
+  assert.equal(isModelUnavailableError(openRouterFreeUnavailable), true, "free-route-unavailable is classified as model unavailable");
+  assert.equal(isFreeModelUnavailableError("The model is currently unavailable."), false, "generic unavailable message is not a free-route error");
   assert.equal(isModelUnavailableError("model_not_found"), true, "bare model_not_found code");
   // ...and what must stay untouched: rate limits, quotas, ordinary failures.
   assert.equal(isModelUnavailableError("Request too large for model `qwen/qwen3.8-27b` ... on output tokens per minute (OTPM): Limit 1000"), false, "OTPM 429 is NOT a retirement");
@@ -681,6 +685,12 @@ assert.equal(openAICompatibleStreamError({ error: { code: 500 } }), '{"code":500
   const groq404 = { status: 404, text: async () => '{"error":{"message":"The model `qwen/qwen3.8-27b` does not exist or you do not have access to it.","type":"invalid_request_error","code":"model_not_found"}}' };
   assert.match(await providerHttpError(groq404, "en"), /currently unavailable/i, "Groq 404 model_not_found maps to the localized unavailable error");
   assert.doesNotMatch(await providerHttpError(groq404, "en"), /HTTP 404/, "the raw excerpt is replaced, not prefixed");
+  // OpenRouter free-route HTTP 404 preserves the original explanation and paid slug.
+  const openrouterFree404 = { status: 404, text: async () => JSON.stringify({ error: { message: openRouterFreeUnavailable } }) };
+  const openrouterFree404Message = await providerHttpError(openrouterFree404, "en");
+  assert.match(openrouterFree404Message, /^HTTP 404 This model is unavailable for free\./, "OpenRouter free-route HTTP error retains its original explanation");
+  assert.match(openrouterFree404Message, /deepseek\/deepseek-v4\.1-flash-1017$/, "OpenRouter free-route error retains the suggested paid slug");
+  assert.doesNotMatch(openrouterFree404Message, /currently unavailable - the provider may have retired it/i, "free-route error is not replaced with the generic retired-model message");
   // ...an ordinary HTTP error keeps the raw form (lang optional, as called by tests).
   assert.match(await providerHttpError({ status: 502, text: async () => "bad gateway" }), /^HTTP 502 bad gateway$/, "ordinary HTTP error keeps the raw form");
 
@@ -704,6 +714,16 @@ assert.equal(openAICompatibleStreamError({ error: { code: 500 } }), '{"code":500
       readSse(resp, extractOpenAIDelta, ctx, openAICompatibleStreamError),
       /currently unavailable/i,
       "a 200 JSON no-endpoints error body maps to the localized unavailable error"
+    );
+  }
+  // readSse: the explicit free-route error is preserved verbatim in HTTP 200 SSE.
+  {
+    const ctx = makeCtx();
+    const { resp } = sse([`data: ${JSON.stringify({ error: { message: openRouterFreeUnavailable } })}\\n\\n`]);
+    await assert.rejects(
+      readSse(resp, extractOpenAIDelta, ctx, openAICompatibleStreamError),
+      (err) => err.message === openRouterFreeUnavailable,
+      "in-stream free-route error preserves the provider explanation and paid slug"
     );
   }
   // readSse: an ordinary in-stream error is NOT rewritten.

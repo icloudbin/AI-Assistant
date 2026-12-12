@@ -1,5 +1,14 @@
 # Changelog
 
+## OpenRouter free-route error handling (v1.10.187)
+
+- Corrected the OpenRouter request comment: the DeepSeek entry uses its explicitly pinned `deepseek/deepseek-v4.1-flash-1017:free` slug, not the automatic `openrouter/free` router.
+- Recognize OpenRouter's `unavailable for free` response as a free-route availability error.
+- Preserve the provider's original HTTP/SSE error message, including the suggested paid model slug, instead of replacing it with a generic retired-model message.
+- Do not switch automatically to the paid model or incur unexpected API charges.
+- Added regression tests for HTTP 404, HTTP 200 SSE, and generic model-unavailable handling.
+- Build bumped to 1.10.187.
+
 ## OpenRouter DeepSeek V4.1 Flash free endpoint (v1.10.186)
 
 - Replaced OpenRouter's automatic free-model router with the fixed `deepseek/deepseek-v4.1-flash-1017:free` endpoint.

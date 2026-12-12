@@ -135,10 +135,14 @@ async function providerHttpError(resp, lang, preReadText = null) {
       // Not valid JSON after all: fall through to the raw excerpt.
     }
   }
-  // A retired model (Groq preview models can be removed at short notice) has
-  // its own shapes on both the HTTP path (404 model_not_found JSON) and the
-  // OpenRouter free router ("No allowed providers are available..."). One
-  // actionable, localized message beats the raw excerpt here.
+  // OpenRouter may return HTTP 404 when a model is listed as free but its
+  // free route is unavailable to this request. Preserve that exact provider
+  // message (including any suggested paid slug) so users can distinguish a
+  // free-tier routing issue from a retired model.
+  if (isFreeModelUnavailableError(body) || isFreeModelUnavailableError(message)) {
+    return `HTTP ${resp.status}${message ? ` ${message.slice(0, 500)}${message.length > 500 ? "…" : ""}` : ""}`;
+  }
+  // Other retired-model responses use one actionable, localized message.
   if (isModelUnavailableError(body)) return t(lang, "bg_error_modelUnavailable");
   return `HTTP ${resp.status}${message ? ` ${message.slice(0, 500)}${message.length > 500 ? "…" : ""}` : ""}`;
 }
@@ -150,7 +154,13 @@ async function providerHttpError(resp, lang, preReadText = null) {
 // available for the selected model", "No endpoints found for ..."). Deliberately
 // NOT matched: rate-limit and quota errors (429 OTPM, TPM/TPD) - those have
 // their own, size-related guidance in background.js.
-const MODEL_UNAVAILABLE_RE = /\bmodel_not_found\b|\bmodel_decommissioned\b|\bdoes not exist\b|\bno longer (?:exists?|available|supported)\b|\bhas been (?:decommissioned|retired)\b|\bno allowed providers\b|\bno endpoints found\b/i;
+const FREE_MODEL_UNAVAILABLE_RE = /\bunavailable\s+for\s+free\b|\bnot\s+available\s+for\s+free\b/i;
+
+export function isFreeModelUnavailableError(text) {
+  return typeof text === "string" && FREE_MODEL_UNAVAILABLE_RE.test(text);
+}
+
+const MODEL_UNAVAILABLE_RE = /\bmodel_not_found\b|\bmodel_decommissioned\b|\bdoes not exist\b|\bno longer (?:exists?|available|supported)\b|\bhas been (?:decommissioned|retired)\b|\bno allowed providers\b|\bno endpoints found\b|\bunavailable\s+for\s+free\b|\bnot\s+available\s+for\s+free\b/i;
 
 export function isModelUnavailableError(text) {
   return typeof text === "string" && MODEL_UNAVAILABLE_RE.test(text);
@@ -322,8 +332,8 @@ async function streamGroq(model, question, pageContext, history, images, ctx) {
 }
 
 // OpenRouter (https://openrouter.ai) is a third-party router, not a model's
-// own native API. The extension uses OpenRouter's Free Models Router via
-// `openrouter/free`, which automatically selects an available free model.
+// own native API. This catalog entry deliberately pins the exact model slug
+// (including :free); it does NOT use `openrouter/free` automatic routing.
 // The endpoint is OpenAI-Chat-Completions-compatible, so the request shape
 // and SSE response handling below stay unchanged.
 async function streamOpenRouter(model, question, pageContext, history, images, ctx) {
@@ -505,7 +515,7 @@ async function readSse(resp, extractDelta, ctx, extractError = null) {
     }
     const streamError = extractError?.(json);
     if (streamError) {
-      throw new Error(isModelUnavailableError(streamError) ? t(ctx.lang, "bg_error_modelUnavailable") : streamError);
+      throw new Error(isFreeModelUnavailableError(streamError) ? streamError : (isModelUnavailableError(streamError) ? t(ctx.lang, "bg_error_modelUnavailable") : streamError));
     }
     // finish_reason "length" = the reply hit the output-token limit and was cut
     // off by the server. Without this the answer just stops mid-sentence.
@@ -633,7 +643,7 @@ async function readSse(resp, extractDelta, ctx, extractError = null) {
     try { parsed = JSON.parse(jsonText); } catch {}
     const jsonError = parsed ? (extractError?.(parsed) || "") : "";
     if (jsonError) {
-      throw new Error(isModelUnavailableError(jsonError) ? t(ctx.lang, "bg_error_modelUnavailable") : jsonError);
+      throw new Error(isFreeModelUnavailableError(jsonError) ? jsonError : (isModelUnavailableError(jsonError) ? t(ctx.lang, "bg_error_modelUnavailable") : jsonError));
     }
   }
 
