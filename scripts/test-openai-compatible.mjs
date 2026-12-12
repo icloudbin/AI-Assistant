@@ -719,7 +719,7 @@ assert.equal(openAICompatibleStreamError({ error: { code: 500 } }), '{"code":500
   // readSse: the explicit free-route error is preserved verbatim in HTTP 200 SSE.
   {
     const ctx = makeCtx();
-    const { resp } = sse([`data: ${JSON.stringify({ error: { message: openRouterFreeUnavailable } })}\\n\\n`]);
+    const { resp } = sse([`data: ${JSON.stringify({ error: { message: openRouterFreeUnavailable } })}\n\n`]);
     await assert.rejects(
       readSse(resp, extractOpenAIDelta, ctx, openAICompatibleStreamError),
       (err) => err.message === openRouterFreeUnavailable,
