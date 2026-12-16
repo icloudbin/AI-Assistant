@@ -266,6 +266,67 @@ try {
     assert.match(text, /too large, over 720 KB: 1 \(big\.txt\)/, "the oversized entry is not reported as too large");
   });
 
+  await test("ZIP character-budget truncation never splits a Unicode surrogate pair", async () => {
+    const unicodePath = path.join(tmp, "unicode-boundary.zip");
+    const payload = "a".repeat(179999) + "🎉";
+    fs.writeFileSync(unicodePath, zip([["unicode.txt", payload]]));
+    provider.requests.length = 0;
+    await page.setInputFiles("#fileInput", unicodePath);
+    await waitFor(() => page.evaluate(() => document.querySelectorAll("#attachmentList > *").length >= 1), "the Unicode ZIP chip");
+    await sleep(500);
+    await page.fill("#questionInput", "Check the Unicode ZIP attachment.");
+    await page.click("#sendBtn");
+    await waitFor(() => provider.requests.length > 0 && provider.requests[0].finished, "the Unicode ZIP request");
+    await waitFor(sendEnabled, "the composer");
+    const text = userText(provider.requests[0]);
+    assert.ok(text.includes("a".repeat(179999)), "the text before the boundary was lost");
+    assert.ok(!text.includes("🎉"), "the complete emoji should not fit beyond the character budget");
+    assert.ok(!text.includes("\\uFFFD"), "truncation produced a replacement character");
+    assert.ok(!/[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])/.test(text), "truncation left a lone high surrogate");
+  });
+
+  await test("ZIP entries with a matching but incorrect CRC-32 are rejected", async () => {
+    const corruptPath = path.join(tmp, "bad-crc.zip");
+    const corrupt = Buffer.from(zip([["crc.txt", "CRC_MUST_NOT_REACH_PROVIDER"]]));
+    const eocd = corrupt.length - 22;
+    const centralOffset = corrupt.readUInt32LE(eocd + 16);
+    const wrongCrc = (corrupt.readUInt32LE(centralOffset + 16) ^ 1) >>> 0;
+    // Keep local and central metadata mutually consistent while making both disagree
+    // with the actual payload. This isolates the decompressed-data CRC check.
+    corrupt.writeUInt32LE(wrongCrc, 14);
+    corrupt.writeUInt32LE(wrongCrc, centralOffset + 16);
+    fs.writeFileSync(corruptPath, corrupt);
+    provider.requests.length = 0;
+    await page.setInputFiles("#fileInput", corruptPath);
+    await waitFor(() => page.evaluate(() => document.querySelectorAll("#attachmentList > *").length >= 1), "the corrupt CRC ZIP chip");
+    await sleep(500);
+    await page.fill("#questionInput", "Inspect the ZIP entry.");
+    await page.click("#sendBtn");
+    await waitFor(() => provider.requests.length > 0 && provider.requests[0].finished, "the corrupt CRC request");
+    await waitFor(sendEnabled, "the composer");
+    const text = userText(provider.requests[0]);
+    assert.ok(!text.includes("CRC_MUST_NOT_REACH_PROVIDER"), "corrupt ZIP contents reached the provider");
+    assert.match(text, /unreadable/i, "the rejected ZIP entry was not reported as unreadable");
+  });
+
+  await test("ZIP entries with inconsistent local-header sizes are rejected", async () => {
+    const corruptPath = path.join(tmp, "bad-local-size.zip");
+    const corrupt = Buffer.from(zip([["local.txt", "LOCAL_SIZE_MISMATCH_MARKER"]]));
+    corrupt.writeUInt32LE(Buffer.byteLength("LOCAL_SIZE_MISMATCH_MARKER") + 1, 22);
+    fs.writeFileSync(corruptPath, corrupt);
+    provider.requests.length = 0;
+    await page.setInputFiles("#fileInput", corruptPath);
+    await waitFor(() => page.evaluate(() => document.querySelectorAll("#attachmentList > *").length >= 1), "the inconsistent local-header ZIP chip");
+    await sleep(500);
+    await page.fill("#questionInput", "Inspect the ZIP entry.");
+    await page.click("#sendBtn");
+    await waitFor(() => provider.requests.length > 0 && provider.requests[0].finished, "the inconsistent local-header request");
+    await waitFor(sendEnabled, "the composer");
+    const text = userText(provider.requests[0]);
+    assert.ok(!text.includes("LOCAL_SIZE_MISMATCH_MARKER"), "entry with inconsistent local-header sizes reached the provider");
+    assert.match(text, /unreadable/i, "the inconsistent entry was not reported as unreadable");
+  });
+
   assert.deepEqual(pageErrors, [], `uncaught errors in the panel: ${pageErrors.join(" | ")}`);
 } finally {
   await context.close();

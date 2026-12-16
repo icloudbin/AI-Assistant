@@ -28,7 +28,7 @@ import { saveSettingsBackup, restoreSettingsFromBackupOnce } from "../settings-s
 import { mergeConversationLists, sortedByNewest, resolveContextEpoch, withHistoryLock, withNamedLock, CONTEXT_ACTION_LOCK, createMessage, removeMessageFromConversation, withMessageIds, migrateConversationIds } from "../conversation-store.js";
 import { markdownToHtml } from "./rendering/markdown.js";
 import { makeTopicTitle, translationTopicTitle, toStoredMessage, writeHistoryWithQuotaEscalation, limitStoredConversationMessages, limitStoredHistoryBytes } from "./history-manager.js";
-import { readU16LE, readU32LE, findEocdOffset, inflateRawLimited } from "../zip-utils.js";
+import { readU16LE, readU32LE, findEocdOffset, inflateRawLimited, crc32 } from "../zip-utils.js";
 import { normalizeHistoryGeneration, isHistoryGenerationCurrent } from "../history-generation.js";
 import { sanitizeAttachmentName, normalizeAttachments, migrateLegacyConversations, isImageDropPayload } from "../attachments.js";
 // Page images are fetched in the page's own context (no worker privilege) -
@@ -2258,7 +2258,12 @@ async function extractZipText(file, maxTotalChars = MAX_TOTAL_EXTRACTED_CHARS) {
   if (entryCount === 0xffff || centralSize === 0xffffffff || centralOffset === 0xffffffff) {
     throw new Error(t(currentLang, "sp_zip_error_zip64Unsupported"));
   }
-  if (centralOffset + centralSize > bytes.length) throw new Error(t(currentLang, "sp_zip_error_invalidCentralDir"));
+  const centralEnd = centralOffset + centralSize;
+  // The Central Directory must be wholly before the EOCD. Checking only against
+  // bytes.length can let malformed directory records consume EOCD/comment bytes.
+  if (centralOffset > eocd || centralEnd > eocd) {
+    throw new Error(t(currentLang, "sp_zip_error_invalidCentralDir"));
+  }
 
   let offset = centralOffset;
   let totalChars = 0;
@@ -2280,8 +2285,10 @@ async function extractZipText(file, maxTotalChars = MAX_TOTAL_EXTRACTED_CHARS) {
     maxChars,
   };
 
-  while (offset + 46 <= bytes.length && entriesRead < entryCount) {
-    if (readU32LE(bytes, offset) !== 0x02014b50) break;
+  while (entriesRead < entryCount) {
+    if (offset + 46 > centralEnd || readU32LE(bytes, offset) !== 0x02014b50) {
+      throw new Error(t(currentLang, "sp_zip_error_invalidCentralDir"));
+    }
     const flags = readU16LE(bytes, offset + 8);
     const method = readU16LE(bytes, offset + 10);
     const compressedSize = readU32LE(bytes, offset + 20);
@@ -2289,8 +2296,13 @@ async function extractZipText(file, maxTotalChars = MAX_TOTAL_EXTRACTED_CHARS) {
     const nameLen = readU16LE(bytes, offset + 28);
     const extraLen = readU16LE(bytes, offset + 30);
     const commentLen = readU16LE(bytes, offset + 32);
+    const expectedCrc = readU32LE(bytes, offset + 16);
     const localOffset = readU32LE(bytes, offset + 42);
-    const nameBytes = bytes.slice(offset + 46, offset + 46 + nameLen);
+    const recordEnd = offset + 46 + nameLen + extraLen + commentLen;
+    if (recordEnd > centralEnd) {
+      throw new Error(t(currentLang, "sp_zip_error_invalidCentralDir"));
+    }
+    const nameBytes = bytes.subarray(offset + 46, offset + 46 + nameLen);
     let name = decodeUtf8(nameBytes);
     // Archives created by tools that do not set the UTF-8 flag (bit 11) store
     // entry names in a legacy codepage - for this extension's audience almost
@@ -2304,7 +2316,7 @@ async function extractZipText(file, maxTotalChars = MAX_TOTAL_EXTRACTED_CHARS) {
         if (!gbName.includes("\uFFFD")) name = gbName;
       } catch { /* decoder unavailable: keep the UTF-8 reading */ }
     }
-    offset += 46 + nameLen + extraLen + commentLen;
+    offset = recordEnd;
     entriesRead++;
 
     if (!name || name.endsWith("/")) continue;
@@ -2334,14 +2346,46 @@ async function extractZipText(file, maxTotalChars = MAX_TOTAL_EXTRACTED_CHARS) {
     // using the budget up). A deflated entry is bounded by inflateRawLimited() below instead.
     const declared = method === 0 ? Math.max(uncompressedSize, compressedSize) : uncompressedSize;
     if (declared > entryByteCap) { addToZipBucket(report.tooLarge, name); continue; }
-    if (localOffset + 30 > bytes.length || readU32LE(bytes, localOffset) !== 0x04034b50) { addToZipBucket(report.unreadable, name); continue; }
+    // A local header and its payload must stay in the local-file area, before the
+    // Central Directory. Validate the duplicate metadata against the authoritative
+    // Central Directory record before trusting its offsets or reading its bytes.
+    if (localOffset + 30 > centralOffset || readU32LE(bytes, localOffset) !== 0x04034b50) {
+      addToZipBucket(report.unreadable, name);
+      continue;
+    }
 
+    const localFlags = readU16LE(bytes, localOffset + 6);
+    const localMethod = readU16LE(bytes, localOffset + 8);
+    const localCrc = readU32LE(bytes, localOffset + 14);
+    const localCompressedSize = readU32LE(bytes, localOffset + 18);
+    const localUncompressedSize = readU32LE(bytes, localOffset + 22);
     const localNameLen = readU16LE(bytes, localOffset + 26);
     const localExtraLen = readU16LE(bytes, localOffset + 28);
-    const dataStart = localOffset + 30 + localNameLen + localExtraLen;
+    const localNameStart = localOffset + 30;
+    const dataStart = localNameStart + localNameLen + localExtraLen;
     const dataEnd = dataStart + compressedSize;
+    const localNameEnd = localNameStart + localNameLen;
+    const sameName = localNameLen === nameLen
+      && localNameEnd <= centralOffset
+      && nameBytes.every((byte, i) => bytes[localNameStart + i] === byte);
+    const hasDataDescriptor = (flags & 0x08) !== 0;
+    const localMetadataMismatch = localFlags !== flags
+      || localMethod !== method
+      || !sameName
+      || (hasDataDescriptor
+        ? ((localCrc !== 0 && localCrc !== expectedCrc)
+          || (localCompressedSize !== 0 && localCompressedSize !== compressedSize)
+          || (localUncompressedSize !== 0 && localUncompressedSize !== uncompressedSize))
+        : (localCrc !== expectedCrc
+          || localCompressedSize !== compressedSize
+          || localUncompressedSize !== uncompressedSize));
     // Only "stored" (0) and "deflate" (8) entries can be read.
-    if (dataEnd > bytes.length || (method !== 0 && method !== 8)) { addToZipBucket(report.unreadable, name); continue; }
+    if (localMetadataMismatch || dataStart > centralOffset || dataEnd > centralOffset
+      || (method !== 0 && method !== 8)
+      || (method === 0 && compressedSize !== uncompressedSize)) {
+      addToZipBucket(report.unreadable, name);
+      continue;
+    }
 
     textEntriesRead++;
     if (textEntriesRead >= MAX_ZIP_ENTRIES) limitReached = true; // the last entry that gets read
@@ -2364,16 +2408,36 @@ async function extractZipText(file, maxTotalChars = MAX_TOTAL_EXTRACTED_CHARS) {
     // is the last line of defence for any entry: the bytes really read must fit the cap
     // whatever the headers said.
     if (!content || content.length > entryByteCap) { addToZipBucket(report.tooLarge, name); continue; }
+    // Verify both the uncompressed length and CRC-32 before decoding or exposing
+    // the entry to the model. A corrupt or inconsistent entry is never trusted.
+    if (content.length !== uncompressedSize || crc32(content) !== expectedCrc) {
+      addToZipBucket(report.unreadable, name);
+      continue;
+    }
 
     const text = decodeTextBytes(content);
     if (!text.trim()) continue;
-    // totalChars is below the budget here: limitReached is set the moment it is used up.
+    // totalChars is below the budget here: cutAtCodePointBoundary avoids splitting
+    // a UTF-16 surrogate pair when the shared character budget ends mid-emoji.
     const remain = maxChars - totalChars;
-    const kept = text.length > remain ? text.slice(0, remain) : text;
+    const kept = text.length > remain ? cutAtCodePointBoundary(text, remain) : text;
     if (kept.length < text.length) addToZipBucket(report.truncated, name);
     entries.push({ name: sanitizeAttachmentName(name), text: kept });
     totalChars += kept.length;
     if (totalChars >= maxChars) limitReached = true;
+  }
+
+  // The parsed records must account for the declared entry count and Central
+  // Directory size. ZIP permits an optional Central Directory digital-signature
+  // record after the file headers; accept it only when its declared length fits.
+  if (entriesRead !== entryCount) {
+    throw new Error(t(currentLang, "sp_zip_error_invalidCentralDir"));
+  }
+  if (offset !== centralEnd) {
+    const hasDigitalSignature = offset + 6 <= centralEnd
+      && readU32LE(bytes, offset) === 0x05054b50
+      && offset + 6 + readU16LE(bytes, offset + 4) === centralEnd;
+    if (!hasDigitalSignature) throw new Error(t(currentLang, "sp_zip_error_invalidCentralDir"));
   }
 
   return { entries, report };
