@@ -1,5 +1,13 @@
 # Changelog
 
+## Clipboard image paste (v1.10.191)
+
+- The question box now accepts image files from the clipboard with Ctrl+V, including screenshots captured with Windows Print Screen / Snipping Tool.
+- Pasted PNG, JPEG, GIF and WebP images become ordinary attachment chips and use the existing image pipeline: one-time privacy notice, file-size and aggregate-image limits, model vision-capability validation, and multimodal request serialization. Non-image clipboard content retains native text-paste behaviour.
+- Because pasted images use the existing attachment structure, they can be processed by ordinary questions and the Translate, Explain and Fact Check quick actions. Fact Check continues to use its dedicated image prompt when an image attachment is present.
+- Added a browser regression test that dispatches an image clipboard paste and verifies that it creates a ready attachment without inserting text into the question box.
+- Build bumped to 1.10.191.
+
 ## OpenRouter removed entirely (v1.10.190)
 
 OpenRouter is no longer a supported provider. Every reference to it is gone from the runtime, the settings page, the translations and the documentation; what remains is only the cleanup path that deletes a key an older build left behind.
