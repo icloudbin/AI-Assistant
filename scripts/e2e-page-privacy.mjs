@@ -5,9 +5,9 @@
 // privacy filter cannot cover).
 //
 // S-05 is the "Read current page" checkbox in the panel's top bar: checked by
-// default, and it decides whether the page goes with an ordinary question. Quick
-// actions (Summarize, Translate, ...) operate on the page and ignore it. There are
-// no site lists and no per-send confirmations any more.
+// default, and it decides whether the page goes with ordinary questions AND
+// quick actions. When unchecked, quick actions use only the question box and
+// user-attached files/images. There are no site lists or per-send confirmations.
 //
 //   node scripts/e2e-page-privacy.mjs [extension-folder]
 //   ONLY='quick actions' node scripts/e2e-page-privacy.mjs     (just the matching tests)
@@ -514,34 +514,44 @@ try {
     });
   });
 
-  await test("quick actions ignore the checkbox: with Read current page unchecked, Summarize, Translate and Key Points still send the page and leave the choice alone", async () => {
-    await scenario({ seed: { [PAGE_READING_KEY]: false }, web: HOSTS.plain }, async ({ panel }) => {
+  await test("quick actions respect Read current page: when unchecked they use the question box and never send page content", async () => {
+    await scenario({ seed: { [PAGE_READING_KEY]: false, imageNoticeAcknowledged: true }, web: HOSTS.plain }, async ({ panel }) => {
       assert.equal(await boxChecked(panel), false, "the seeded choice was not shown");
-      // Control: an ordinary question really does go without the page in this state.
-      await send(panel, "just a question");
-      assert.equal(provider.requests.length, 1);
-      assert.ok(!carries(PAGE_MARKER), "an ordinary question carried the page while the box is unchecked");
-
-      for (const [id, name] of [["#quickSummarizeBtn", "Summarize"], ["#quickTranslateBtn", "Translate"], ["#quickKeyPointsBtn", "Key Points"]]) {
+      for (const [id, name, marker] of [
+        ["#quickSummarizeBtn", "Summarize", "USERQUESTION_SUMMARIZE"],
+        ["#quickTranslateBtn", "Translate", "USERQUESTION_TRANSLATE"],
+        ["#quickExplainBtn", "Explain", "USERQUESTION_EXPLAIN"],
+        ["#quickKeyPointsBtn", "Key Points", "USERQUESTION_KEYPOINTS"],
+      ]) {
+        await panel.fill("#questionInput", `${marker}: analyze only this supplied text`);
         const before = provider.requests.length;
         await quickAction(panel, id);
-        // Translate may legitimately send a second request (it replays a reply that lost
-        // lines, and the fake provider answers with one line), so look at every request
-        // this action made rather than counting them.
         const made = provider.requests.slice(before);
         assert.ok(made.length >= 1, `${name} did not reach the provider`);
-        assert.ok(made.every((raw) => raw.includes(PAGE_MARKER)), `${name} did not send the page while the box is unchecked`);
-        // Control for questionCarries() below: it does see a page that is attached to a question.
-        assert.ok(questionCarries(PAGE_MARKER, made[0]), `${name}: the page was not attached to the action's own request`);
+        assert.ok(made.every((raw) => !raw.includes(PAGE_MARKER)), `${name} sent the current page while the box was unchecked`);
+        assert.ok(made.some((raw) => raw.includes(marker)), `${name} ignored the question-box text`);
       }
 
-      // A quick action is one request, not a change of the user's choice.
-      assert.equal(await boxChecked(panel), false, "a quick action ticked the box");
+      // Explain must also analyze a pasted/dropped image alongside the typed question.
+      await dropFile(panel, RED_PNG_B64, "user-chart.png");
+      await waitFor(async () => (await panel.$eval("#attachmentList .attachment-state", (els) => els.map((e) => e.textContent))).some((value) => /ready/i.test(value)), "the user image to be ready");
+      await panel.fill("#questionInput", "USERQUESTION_IMAGE Explain the trend in this chart.");
+      let before = provider.requests.length;
+      await quickAction(panel, "#quickExplainBtn");
+      let made = provider.requests.slice(before).join("\\n");
+      assert.ok(/data:image\\/png;base64,/.test(made), "Explain did not send the user-attached image");
+      assert.ok(made.includes("USERQUESTION_IMAGE"), "Explain ignored the typed question accompanying the image");
+      assert.ok(!made.includes(PAGE_MARKER), "Explain sent the current page with the user image");
+
+      // Fact Check must not read the page selection when the checkbox is off.
+      await panel.fill("#questionInput", "USERCLAIMMARK: this user-supplied claim should be checked.");
+      before = provider.requests.length;
+      await quickAction(panel, "#quickFactCheckBtn");
+      made = provider.requests.slice(before).join("\\n");
+      assert.ok(made.includes("USERCLAIMMARK"), "Fact Check ignored the question-box claim");
+      assert.ok(!made.includes(PAGE_MARKER), "Fact Check sent the current page while the box was unchecked");
+      assert.equal(await boxChecked(panel), false, "a quick action changed the checkbox");
       assert.equal(await storedChoice(), false, "a quick action changed the stored choice");
-      // The next ordinary question goes without the page again. (The Translate reply above is
-      // still in the conversation history, so only this question's own message is checked.)
-      await send(panel, "one more question");
-      assert.ok(!questionCarries(PAGE_MARKER), "after a quick action an ordinary question carried the page");
     });
   });
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## Quick actions respect Read current page (v1.10.192)
+
+- Summarize, Translate, Explain, Key Points and Fact Check now obey the Read Current Page checkbox.
+- When the checkbox is off, quick actions do not capture the active page or its selection. They use the question-box text and user-attached files/images only.
+- Added browser regression coverage for question-box text, attached images, and page-content exclusion.
+- Build bumped to 1.10.192.
+
+
 ## Clipboard image paste (v1.10.191)
 
 - The question box now accepts image files from the clipboard with Ctrl+V, including screenshots captured with Windows Print Screen / Snipping Tool.
