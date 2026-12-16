@@ -515,9 +515,19 @@ try {
   });
 
   await test("quick actions respect Read current page: when unchecked they use the question box and never send page content", async () => {
-    await scenario({ seed: { [PAGE_READING_KEY]: false, imageNoticeAcknowledged: true, tavilyApiKey: "tvly-test" }, web: HOSTS.plain }, async ({ panel }) => {
+    await scenario({ seed: { [PAGE_READING_KEY]: false, imageNoticeAcknowledged: true, tavilyApiKey: "tvly-test" }, web: HOSTS.plain }, async ({ panel, sites }) => {
       assert.equal(await boxChecked(panel), false, "the seeded choice was not shown");
       await send(panel, "HISTORYMARK prior conversation content must not leak into an isolated quick action");
+      await sites[HOSTS.plain].evaluate(() => {
+        const marker = document.createElement("p");
+        marker.textContent = "PAGESELECTIONMARK";
+        document.body.appendChild(marker);
+        const range = document.createRange();
+        range.selectNodeContents(marker);
+        const selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+      });
       for (const [id, name, marker] of [
         ["#quickSummarizeBtn", "Summarize", "USERQUESTION_SUMMARIZE"],
         ["#quickTranslateBtn", "Translate", "USERQUESTION_TRANSLATE"],
@@ -540,8 +550,8 @@ try {
       await panel.fill("#questionInput", "USERQUESTION_IMAGE Explain the trend in this chart.");
       let before = provider.requests.length;
       await quickAction(panel, "#quickExplainBtn");
-      let made = provider.requests.slice(before).join("\\n");
-      assert.ok(/data:image\\/png;base64,/.test(made), "Explain did not send the user-attached image");
+      let made = provider.requests.slice(before).join("\n");
+      assert.ok(/data:image\/png;base64,/.test(made), "Explain did not send the user-attached image");
       assert.ok(made.includes("USERQUESTION_IMAGE"), "Explain ignored the typed question accompanying the image");
       assert.ok(!made.includes(PAGE_MARKER), "Explain sent the current page with the user image");
 
@@ -549,9 +559,10 @@ try {
       await panel.fill("#questionInput", "USERCLAIMMARK: this user-supplied claim should be checked.");
       before = provider.requests.length;
       await quickAction(panel, "#quickFactCheckBtn");
-      made = provider.requests.slice(before).join("\\n");
+      made = provider.requests.slice(before).join("\n");
       assert.ok(made.includes("USERCLAIMMARK"), "Fact Check ignored the question-box claim");
       assert.ok(!made.includes(PAGE_MARKER), "Fact Check sent the current page while the box was unchecked");
+      assert.ok(!made.includes("PAGESELECTIONMARK"), "Fact Check read the active page selection while the box was unchecked");
       assert.ok(!made.includes("HISTORYMARK"), "Fact Check replayed earlier conversation history");
 
       // With an attached image, Fact Check must use the image plus the typed
@@ -561,8 +572,8 @@ try {
       await panel.fill("#questionInput", "USERIMAGECLAIMMARK: check the claim shown in this screenshot.");
       before = provider.requests.length;
       await quickAction(panel, "#quickFactCheckBtn");
-      made = provider.requests.slice(before).join("\\n");
-      assert.ok(/data:image\\/png;base64,/.test(made), "Fact Check did not send the user-attached image");
+      made = provider.requests.slice(before).join("\n");
+      assert.ok(/data:image\/png;base64,/.test(made), "Fact Check did not send the user-attached image");
       assert.ok(made.includes("USERIMAGECLAIMMARK"), "Fact Check ignored the typed question accompanying the image");
       assert.ok(!made.includes(PAGE_MARKER), "Fact Check sent the current page with the user image");
       assert.ok(!made.includes("HISTORYMARK"), "Fact Check replayed earlier conversation history");
