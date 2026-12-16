@@ -3296,7 +3296,7 @@ function gatePageSend(kind, forcedIncludePageContext) {
   return pageReadingEnabled;
 }
 
-async function handleSubmit(e, forcedQuestion = null, forcedIncludePageContext = null, forcedDisplayQuestion = null, factCheck = false, factCheckSelectedText = "", noWebResearch = false, includePageImages = false, forceWebResearch = false, translateMode = false, translateSource = null, translateSourceFormat = "text", translateSourceTruncated = false, translateTarget = null) {
+async function handleSubmit(e, forcedQuestion = null, forcedIncludePageContext = null, forcedDisplayQuestion = null, factCheck = false, factCheckSelectedText = "", noWebResearch = false, includePageImages = false, forceWebResearch = false, translateMode = false, translateSource = null, translateSourceFormat = "text", translateSourceTruncated = false, translateTarget = null, isolateHistory = false) {
   e?.preventDefault?.();
   const question = forcedQuestion !== null ? String(forcedQuestion).trim() : questionInput.value.trim();
   // Cap the TYPED question for the request (forced questions from quick
@@ -3661,7 +3661,7 @@ async function handleSubmit(e, forcedQuestion = null, forcedIncludePageContext =
         // everything, but a previous page's assistant answers must not return
         // on the next follow-up after a page change. Fact Check and Translate
         // are self-contained and never carry prior history.
-        history: (factCheck === true || translateMode === true) ? [] : historyForApi,
+        history: (factCheck === true || translateMode === true || isolateHistory === true) ? [] : historyForApi,
         images: [
           ...readyAttachments.filter((a) => a.kind === "image" && a.dataUrl).map((a) => ({ name: a.name, dataUrl: a.dataUrl })),
           ...automaticPageImages,
@@ -3964,7 +3964,7 @@ async function runQuickPageAction(apiPromptKey, displayPromptKey, factCheck = fa
       quickTranslate_prompt: `Translate only the user-provided text or attached image(s) into ${t("en", target?.nameKey || "contextAction_language_en")}, preserving the original formatting where possible.`,
       quickExplain_prompt: "Explain only the user's question and attached files/images clearly. Focus on the main ideas, purpose, and important details.",
       quickKeyPoints_prompt: "Extract the most important points only from the user's question and attached files/images.",
-      quickFactCheck_prompt: "Fact-check only factual claims in the user's question and attached files/images. For each key claim, give a verdict (Accurate / Inaccurate / Misleading / Unverifiable), briefly explain the evidence, and cite authoritative sources where known. Do not use the current browser page or its selection.",
+      quickFactCheck_prompt: factCheckImageMode ? apiPrompt : "Fact-check only factual claims in the user's question and attached files/images. For each key claim, give a verdict (Accurate / Inaccurate / Misleading / Unverifiable), briefly explain the evidence, and cite authoritative sources where known. Do not use the current browser page or its selection.",
     };
     apiPrompt = scopedPrompts[apiPromptKey] || apiPrompt;
     if (composerQuestion && translateMode) {
@@ -4003,6 +4003,7 @@ async function runQuickPageAction(apiPromptKey, displayPromptKey, factCheck = fa
     "text",
     false,
     target?.code ?? null,
+    !includeCurrentPage,
   );
 }
 

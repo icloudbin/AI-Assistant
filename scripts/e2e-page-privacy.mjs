@@ -515,8 +515,9 @@ try {
   });
 
   await test("quick actions respect Read current page: when unchecked they use the question box and never send page content", async () => {
-    await scenario({ seed: { [PAGE_READING_KEY]: false, imageNoticeAcknowledged: true }, web: HOSTS.plain }, async ({ panel }) => {
+    await scenario({ seed: { [PAGE_READING_KEY]: false, imageNoticeAcknowledged: true, tavilyApiKey: "tvly-test" }, web: HOSTS.plain }, async ({ panel }) => {
       assert.equal(await boxChecked(panel), false, "the seeded choice was not shown");
+      await send(panel, "HISTORYMARK prior conversation content must not leak into an isolated quick action");
       for (const [id, name, marker] of [
         ["#quickSummarizeBtn", "Summarize", "USERQUESTION_SUMMARIZE"],
         ["#quickTranslateBtn", "Translate", "USERQUESTION_TRANSLATE"],
@@ -530,6 +531,7 @@ try {
         assert.ok(made.length >= 1, `${name} did not reach the provider`);
         assert.ok(made.every((raw) => !raw.includes(PAGE_MARKER)), `${name} sent the current page while the box was unchecked`);
         assert.ok(made.some((raw) => raw.includes(marker)), `${name} ignored the question-box text`);
+        assert.ok(made.every((raw) => !raw.includes("HISTORYMARK")), `${name} replayed earlier conversation history despite the isolated input mode`);
       }
 
       // Explain must also analyze a pasted/dropped image alongside the typed question.
@@ -550,6 +552,20 @@ try {
       made = provider.requests.slice(before).join("\\n");
       assert.ok(made.includes("USERCLAIMMARK"), "Fact Check ignored the question-box claim");
       assert.ok(!made.includes(PAGE_MARKER), "Fact Check sent the current page while the box was unchecked");
+      assert.ok(!made.includes("HISTORYMARK"), "Fact Check replayed earlier conversation history");
+
+      // With an attached image, Fact Check must use the image plus the typed
+      // question only - no active-page text, selection, or earlier history.
+      await dropFile(panel, RED_PNG_B64, "claim.png");
+      await waitFor(async () => (await panel.$eval("#attachmentList .attachment-state", (els) => els.map((e) => e.textContent))).some((value) => /ready/i.test(value)), "the fact-check image to be ready");
+      await panel.fill("#questionInput", "USERIMAGECLAIMMARK: check the claim shown in this screenshot.");
+      before = provider.requests.length;
+      await quickAction(panel, "#quickFactCheckBtn");
+      made = provider.requests.slice(before).join("\\n");
+      assert.ok(/data:image\\/png;base64,/.test(made), "Fact Check did not send the user-attached image");
+      assert.ok(made.includes("USERIMAGECLAIMMARK"), "Fact Check ignored the typed question accompanying the image");
+      assert.ok(!made.includes(PAGE_MARKER), "Fact Check sent the current page with the user image");
+      assert.ok(!made.includes("HISTORYMARK"), "Fact Check replayed earlier conversation history");
       assert.equal(await boxChecked(panel), false, "a quick action changed the checkbox");
       assert.equal(await storedChoice(), false, "a quick action changed the stored choice");
     });
