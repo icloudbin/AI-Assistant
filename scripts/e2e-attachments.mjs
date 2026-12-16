@@ -281,8 +281,8 @@ try {
     const text = userText(provider.requests[0]);
     assert.ok(text.includes("a".repeat(179999)), "the text before the boundary was lost");
     assert.ok(!text.includes("🎉"), "the complete emoji should not fit beyond the character budget");
-    assert.ok(!text.includes("\\uFFFD"), "truncation produced a replacement character");
-    assert.ok(!/[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])/.test(text), "truncation left a lone high surrogate");
+    assert.ok(!text.includes("\uFFFD"), "truncation produced a replacement character");
+    assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(text), "truncation left a lone high surrogate");
   });
 
   await test("ZIP entries with a matching but incorrect CRC-32 are rejected", async () => {
