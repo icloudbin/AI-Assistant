@@ -2641,6 +2641,43 @@ fileInput.addEventListener("change", async () => {
   for (const file of files.slice(0, room)) await processFile(file);
 });
 
+// Pasting a screenshot (for example, Win+Shift+S / Print Screen) attaches the
+// clipboard image through the same validation, privacy notice and size-budget
+// path as the Upload button. Non-image clipboard contents keep the textarea's
+// native paste behaviour.
+questionInput.addEventListener("paste", async (event) => {
+  const clipboard = event.clipboardData;
+  if (!clipboard || isStreaming) return;
+
+  let imageFiles = [];
+  for (const item of [...(clipboard.items || [])]) {
+    if (item.kind !== "file") continue;
+    const file = item.getAsFile();
+    if (file && isImageFile(file)) imageFiles.push(file);
+  }
+  // Some Chromium clipboard implementations expose files without a useful
+  // items list; use files as a fallback, not in addition to the same items.
+  if (!imageFiles.length) {
+    imageFiles = [...(clipboard.files || [])].filter(isImageFile);
+  }
+  if (!imageFiles.length) return;
+
+  // Prevent the browser from inserting an empty placeholder or image filename
+  // into the textarea. The image itself becomes a normal attachment chip.
+  event.preventDefault();
+  const room = Math.max(0, MAX_ATTACHMENTS - attachments.length);
+  if (imageFiles.length > room) {
+    addBubble("notice", t(currentLang, "attachment_error_tooMany_template", { max: String(MAX_ATTACHMENTS) }));
+  }
+  for (const [index, file] of imageFiles.slice(0, room).entries()) {
+    const mime = imageMimeFor(file).toLowerCase();
+    const extension = ({ "image/jpeg": "jpg", "image/png": "png", "image/gif": "gif", "image/webp": "webp" })[mime] || "png";
+    const name = file.name || `clipboard-image-${Date.now()}-${index + 1}.${extension}`;
+    const namedFile = new File([file], name, { type: mime });
+    await processFile(namedFile);
+  }
+});
+
 // ---------- Drag & drop attachments ----------
 // Dropping onto the composer attaches what was dragged:
 //   - files from the OS (images, text, ZIP) go through the same processFile()
