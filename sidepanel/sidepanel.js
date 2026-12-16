@@ -3288,15 +3288,15 @@ async function shouldAttachPageVisuals(includePageImages, selectedModel) {
 }
 
 // Decides, BEFORE anything is cleared, pushed or saved, whether the page goes
-// with this request. Quick actions (Summarize, ...) operate on the page and
-// always include it; ordinary questions include it when the "Read current
-// page" checkbox is checked.
-function gatePageSend(kind, forcedIncludePageContext) {
+// with this request. The "Read current page" checkbox applies to ordinary
+// questions AND quick actions. A caller may explicitly exclude the page (for
+// example, a context-menu translation or a quick action while the box is off).
+function gatePageSend(_kind, forcedIncludePageContext) {
   if (forcedIncludePageContext === false) return false;
-  return kind !== "ordinary" || pageReadingEnabled;
+  return pageReadingEnabled;
 }
 
-async function handleSubmit(e, forcedQuestion = null, forcedIncludePageContext = null, forcedDisplayQuestion = null, factCheck = false, factCheckSelectedText = "", noWebResearch = false, includePageImages = false, forceWebResearch = false, translateMode = false, translateSource = null, translateSourceFormat = "text", translateSourceTruncated = false, translateTarget = null) {
+async function handleSubmit(e, forcedQuestion = null, forcedIncludePageContext = null, forcedDisplayQuestion = null, factCheck = false, factCheckSelectedText = "", noWebResearch = false, includePageImages = false, forceWebResearch = false, translateMode = false, translateSource = null, translateSourceFormat = "text", translateSourceTruncated = false, translateTarget = null, isolateHistory = false) {
   e?.preventDefault?.();
   const question = forcedQuestion !== null ? String(forcedQuestion).trim() : questionInput.value.trim();
   // Cap the TYPED question for the request (forced questions from quick
@@ -3661,7 +3661,7 @@ async function handleSubmit(e, forcedQuestion = null, forcedIncludePageContext =
         // everything, but a previous page's assistant answers must not return
         // on the next follow-up after a page change. Fact Check and Translate
         // are self-contained and never carry prior history.
-        history: (factCheck === true || translateMode === true) ? [] : historyForApi,
+        history: (factCheck === true || translateMode === true || isolateHistory === true) ? [] : historyForApi,
         images: [
           ...readyAttachments.filter((a) => a.kind === "image" && a.dataUrl).map((a) => ({ name: a.name, dataUrl: a.dataUrl })),
           ...automaticPageImages,
@@ -3937,23 +3937,77 @@ async function getActivePageSelection() {
 
 async function runQuickPageAction(apiPromptKey, displayPromptKey, factCheck = false, forceWebResearch = false, translateMode = false) {
   if (isStreaming) return;
+  // Snapshot the checkbox at click time. Quick actions must not silently
+  // override the user's page-reading choice while asynchronous settings load.
+  const includeCurrentPage = pageReadingEnabled;
   const lang = currentLang || await getStoredLanguage();
   // The Translate button targets the "Preferred Translation Language" setting;
   // the API prompt names the language in English, the visible bubble in the UI language.
   const target = translateMode ? await getPreferredTranslationLanguage() : null;
   const vars = target ? { api: { language: t("en", target.nameKey) }, display: { language: t(lang, target.nameKey) } } : {};
+  const composerQuestion = questionInput.value.trim();
   const hasReadyUserImage = attachments.some((a) => a.status === "ready" && a.kind === "image" && a.dataUrl);
   const factCheckImageMode = factCheck === true && hasReadyUserImage;
   const effectiveApiPromptKey = factCheckImageMode ? "quickFactCheckImage_prompt" : apiPromptKey;
   const effectiveDisplayPromptKey = factCheckImageMode ? "quickFactCheckImage_display" : displayPromptKey;
-  const apiPrompt = t("en", effectiveApiPromptKey, vars.api);
-  const displayPrompt = t(lang, effectiveDisplayPromptKey, vars.display);
-  // Fact Check keeps its dedicated Tavily path when checking a page or
-  // selection. When checking a user-attached image, ignore the active page and
-  // any highlighted text on it.
+  let apiPrompt = t("en", effectiveApiPromptKey, vars.api);
+  let displayPrompt = t(lang, effectiveDisplayPromptKey, vars.display);
+  let translateSource = null;
+
+  if (!includeCurrentPage) {
+    // The page checkbox is a strict source boundary. When it is off, replace
+    // page-oriented canned prompts with equivalent instructions scoped to the
+    // question box and user attachments. Never inspect the active tab or its
+    // selection in this path.
+    const scopedPrompts = {
+      quickSummarize_prompt: "Summarize only the text and files/images supplied by the user.",
+      quickTranslate_prompt: `Translate only the user-provided text or attached image(s) into ${t("en", target?.nameKey || "contextAction_language_en")}, preserving the original formatting where possible.`,
+      quickExplain_prompt: "Explain only the user's question and attached files/images clearly. Focus on the main ideas, purpose, and important details.",
+      quickKeyPoints_prompt: "Extract the most important points only from the user's question and attached files/images.",
+      quickFactCheck_prompt: factCheckImageMode ? apiPrompt : "Fact-check only factual claims in the user's question and attached files/images. For each key claim, give a verdict (Accurate / Inaccurate / Misleading / Unverifiable), briefly explain the evidence, and cite authoritative sources where known. Do not use the current browser page or its selection.",
+    };
+    apiPrompt = scopedPrompts[apiPromptKey] || apiPrompt;
+    if (composerQuestion && translateMode) {
+      // The translation worker treats translateSource as the exact source and
+      // sends it through the format-preserving line translator.
+      translateSource = composerQuestion;
+    } else if (composerQuestion) {
+      apiPrompt += `\n\n[USER QUESTION]\n${composerQuestion}`;
+    }
+    const buttonKey = displayPromptKey === "quickFactCheck_display"
+      ? "quickFactCheck_button"
+      : displayPromptKey.replace(/_prompt$/, "_button");
+    displayPrompt = composerQuestion
+      ? `${t(lang, buttonKey)}\n\n${composerQuestion}`
+      : t(lang, buttonKey);
+  }
+
+  // Fact Check may read a highlighted claim only when page reading is enabled.
+  // With the checkbox off, its sole textual input is the question box.
   const isReadingAttachment = attachments.some((a) => a.status === "reading");
-  const factCheckSelectedText = factCheck && !factCheckImageMode && !isReadingAttachment ? await getActivePageSelection() : "";
-  await handleSubmit(null, apiPrompt, true, displayPrompt, factCheck, factCheckSelectedText, !factCheck && !forceWebResearch, true, forceWebResearch, translateMode, null, "text", false, target?.code ?? null);
+  let factCheckSelectedText = factCheck && includeCurrentPage && !factCheckImageMode && !isReadingAttachment
+    ? await getActivePageSelection()
+    : "";
+  // If the user turns page reading off while the selection request is in
+  // flight, discard that result before constructing the AI request.
+  if (!pageReadingEnabled) factCheckSelectedText = "";
+  await handleSubmit(
+    null,
+    apiPrompt,
+    includeCurrentPage,
+    displayPrompt,
+    factCheck,
+    factCheckSelectedText,
+    !factCheck && !forceWebResearch,
+    true,
+    forceWebResearch,
+    translateMode,
+    translateSource,
+    "text",
+    false,
+    target?.code ?? null,
+    !includeCurrentPage,
+  );
 }
 
 quickSummarizeBtn?.addEventListener("click", () => {
