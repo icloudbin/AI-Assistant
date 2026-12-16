@@ -230,6 +230,7 @@ try {
     assert.equal(result.chips.length, 1, JSON.stringify(result));
     assert.equal(result.chips[0].name, "screenshot.png", JSON.stringify(result));
     assert.equal(result.chips[0].error, false, JSON.stringify(result));
+    assert.doesNotMatch(result.chips[0].state, /read/i, "the pasted image should finish processing");
   });
 
   assert.deepEqual(pageErrors, [], `uncaught errors in the panel: ${pageErrors.join(" | ")}`);
