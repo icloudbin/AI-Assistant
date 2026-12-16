@@ -195,6 +195,43 @@ try {
     }
   });
 
+  await test("pasting a screenshot from the clipboard attaches it without inserting text", async () => {
+    const result = await page.evaluate(async (pngBase64) => {
+      for (const button of [...document.querySelectorAll(".remove-attachment")]) button.click();
+      const input = document.getElementById("questionInput");
+      input.value = "";
+      const bytes = Uint8Array.from(atob(pngBase64), (ch) => ch.charCodeAt(0));
+      const transfer = new DataTransfer();
+      transfer.items.add(new File([bytes], "screenshot.png", { type: "image/png" }));
+      const event = new ClipboardEvent("paste", {
+        clipboardData: transfer,
+        bubbles: true,
+        cancelable: true,
+      });
+      input.focus();
+      const dispatchResult = input.dispatchEvent(event);
+      for (let i = 0; i < 100; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        const state = document.querySelector(".attachment-state");
+        if (state && !/read/i.test(state.textContent)) break;
+      }
+      return {
+        prevented: event.defaultPrevented && dispatchResult === false,
+        text: input.value,
+        chips: [...document.querySelectorAll(".attachment")].map((chip) => ({
+          name: chip.querySelector(".attachment-name")?.textContent,
+          error: chip.querySelector(".attachment-state")?.classList.contains("error"),
+          state: chip.querySelector(".attachment-state")?.textContent,
+        })),
+      };
+    }, PNG_B64);
+    assert.equal(result.prevented, true, JSON.stringify(result));
+    assert.equal(result.text, "", "the clipboard image must not be inserted as text");
+    assert.equal(result.chips.length, 1, JSON.stringify(result));
+    assert.equal(result.chips[0].name, "screenshot.png", JSON.stringify(result));
+    assert.equal(result.chips[0].error, false, JSON.stringify(result));
+  });
+
   assert.deepEqual(pageErrors, [], `uncaught errors in the panel: ${pageErrors.join(" | ")}`);
 } finally {
   await context.close();
