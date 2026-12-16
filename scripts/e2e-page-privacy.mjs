@@ -546,7 +546,7 @@ try {
 
       // Explain must also analyze a pasted/dropped image alongside the typed question.
       await dropFile(panel, RED_PNG_B64, "user-chart.png");
-      await waitFor(async () => (await panel.$eval("#attachmentList .attachment-state", (els) => els.map((e) => e.textContent))).some((value) => /ready/i.test(value)), "the user image to be ready");
+      await waitFor(async () => (await panel.$$eval("#attachmentList .attachment-state", (els) => els.map((e) => e.textContent))).some((value) => /ready/i.test(value)), "the user image to be ready");
       await panel.fill("#questionInput", "USERQUESTION_IMAGE Explain the trend in this chart.");
       let before = provider.requests.length;
       await quickAction(panel, "#quickExplainBtn");
@@ -568,7 +568,7 @@ try {
       // With an attached image, Fact Check must use the image plus the typed
       // question only - no active-page text, selection, or earlier history.
       await dropFile(panel, RED_PNG_B64, "claim.png");
-      await waitFor(async () => (await panel.$eval("#attachmentList .attachment-state", (els) => els.map((e) => e.textContent))).some((value) => /ready/i.test(value)), "the fact-check image to be ready");
+      await waitFor(async () => (await panel.$$eval("#attachmentList .attachment-state", (els) => els.map((e) => e.textContent))).some((value) => /ready/i.test(value)), "the fact-check image to be ready");
       await panel.fill("#questionInput", "USERIMAGECLAIMMARK: check the claim shown in this screenshot.");
       before = provider.requests.length;
       await quickAction(panel, "#quickFactCheckBtn");

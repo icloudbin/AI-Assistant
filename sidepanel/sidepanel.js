@@ -3291,7 +3291,7 @@ async function shouldAttachPageVisuals(includePageImages, selectedModel) {
 // with this request. The "Read current page" checkbox applies to ordinary
 // questions AND quick actions. A caller may explicitly exclude the page (for
 // example, a context-menu translation or a quick action while the box is off).
-function gatePageSend(kind, forcedIncludePageContext) {
+function gatePageSend(_kind, forcedIncludePageContext) {
   if (forcedIncludePageContext === false) return false;
   return pageReadingEnabled;
 }
@@ -3985,9 +3985,12 @@ async function runQuickPageAction(apiPromptKey, displayPromptKey, factCheck = fa
   // Fact Check may read a highlighted claim only when page reading is enabled.
   // With the checkbox off, its sole textual input is the question box.
   const isReadingAttachment = attachments.some((a) => a.status === "reading");
-  const factCheckSelectedText = factCheck && includeCurrentPage && !factCheckImageMode && !isReadingAttachment
+  let factCheckSelectedText = factCheck && includeCurrentPage && !factCheckImageMode && !isReadingAttachment
     ? await getActivePageSelection()
     : "";
+  // If the user turns page reading off while the selection request is in
+  // flight, discard that result before constructing the AI request.
+  if (!pageReadingEnabled) factCheckSelectedText = "";
   await handleSubmit(
     null,
     apiPrompt,
