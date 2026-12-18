@@ -128,7 +128,7 @@ const HOSTS = {
 };
 const PAGE_MARKER = "PLAINMARK";
 const sentence = (marker) => `${marker} is the text of this test page, written as several complete sentences so that the page extractor treats it as readable article content.`;
-const articleHtml = (marker) => `<!doctype html><html><head><meta charset="utf-8"><title>${marker} Title</title></head><body><main><h1>${marker} Heading</h1>${`<p>${sentence(marker)}</p>`.repeat(6)}<p><img src="/bigblue.png" width="200" height="200" alt="blue test image"></p></main></body></html>`;
+const articleHtml = (marker) => `<!doctype html><html><head><meta charset="utf-8"><title>${marker} Title</title></head><body><main><h1>${marker} Heading</h1>${`<p>${sentence(marker)}</p>`.repeat(6)}<p><img src="/bigblue.png" width="200" height="200" alt="blue test image"></p><form><label for="account-reference">FORM_LABEL_MARK Account reference</label><input id="account-reference" name="account-reference" value="FORMVALUE_MARK"><label for="details">FORM_DETAILS_LABEL Details</label><textarea id="details">FORMTEXTAREA_MARK</textarea><label for="status">FORM_STATUS_LABEL Status</label><select id="status"><option>Draft</option><option selected>FORMSELECT_MARK Submitted</option></select><input type="password" aria-label="Password" value="PASSWORD_SHOULD_NOT_LEAK"><input type="hidden" value="HIDDEN_SHOULD_NOT_LEAK"></form></main></body></html>`;
 
 // An X (Twitter) status page look-alike, served at x.com itself (mapped to this
 // server in the browser's DNS rules) because the extractor keys on the real
@@ -539,7 +539,7 @@ try {
         await quickAction(panel, id);
         const made = provider.requests.slice(before);
         assert.ok(made.length >= 1, `${name} did not reach the provider`);
-        assert.ok(made.every((raw) => !raw.includes(PAGE_MARKER)), `${name} sent the current page while the box was unchecked`);
+        assert.ok(made.every((raw) => !raw.includes(PAGE_MARKER) && !raw.includes("FORMVALUE_MARK") && !raw.includes("FORMTEXTAREA_MARK") && !raw.includes("FORMSELECT_MARK")), `${name} sent current page or form content while the box was unchecked`);
         assert.ok(made.some((raw) => raw.includes(marker)), `${name} ignored the question-box text`);
         assert.ok(made.every((raw) => !raw.includes("HISTORYMARK")), `${name} replayed earlier conversation history despite the isolated input mode`);
       }
@@ -556,6 +556,7 @@ try {
       assert.ok(made.includes("USERQUESTION_IMAGE"), "Explain ignored the typed question accompanying the image");
       assert.ok(made.includes("Explain only the content of the image(s) attached by the user"), "Explain did not use the image-only instruction");
       assert.ok(!made.includes(PAGE_MARKER), "Explain sent the current page with the user image");
+      assert.ok(!made.includes("FORMVALUE_MARK") && !made.includes("FORMTEXTAREA_MARK") && !made.includes("FORMSELECT_MARK"), "Explain sent web form values while Read current page was unchecked");
       assert.ok(!made.includes("PAGESELECTIONMARK"), "Explain read the active page selection with the user image");
       assert.ok(!made.includes("HISTORYMARK"), "Explain replayed earlier conversation history with the user image");
       assert.equal(tavily.queries.length, beforeQueries, "Explain must not send an image-only request to Tavily");
@@ -584,6 +585,28 @@ try {
       assert.ok(!made.includes("HISTORYMARK"), "Fact Check replayed earlier conversation history");
       assert.equal(await boxChecked(panel), false, "a quick action changed the checkbox");
       assert.equal(await storedChoice(), false, "a quick action changed the stored choice");
+    });
+  });
+
+  await test("Explain with Read current page enabled sends visible web form fields with the attached image", async () => {
+    await scenario({ seed: { imageNoticeAcknowledged: true, tavilyApiKey: "tvly-test" }, web: HOSTS.plain }, async ({ panel }) => {
+      assert.equal(await boxChecked(panel), true, "Read current page should be enabled for this test");
+      await waitBar(panel, `${PAGE_MARKER} Title`);
+      await dropFile(panel, RED_PNG_B64, "form-review.png");
+      await waitFor(async () => (await panel.$eval("#attachmentList .attachment-state", (els) => els.map((e) => e.textContent))).some((value) => /ready/i.test(value)), "the user image to be ready");
+      await panel.fill("#questionInput", "USERQUESTION_FORM_IMAGE Explain this screenshot in the context of the open form.");
+      const before = provider.requests.length;
+      await quickAction(panel, "#quickExplainBtn");
+      const made = provider.requests.slice(before).join("\\n");
+      assert.ok(/data:image\\/png;base64,/.test(made), "Explain did not send the user-attached image");
+      assert.ok(made.includes("USERQUESTION_FORM_IMAGE"), "Explain ignored the question-box text");
+      assert.ok(made.includes(PAGE_MARKER), "Explain did not include the current webpage content");
+      assert.ok(made.includes("FORM_LABEL_MARK") && made.includes("FORMVALUE_MARK"), "the visible input label/value was not included in the request");
+      assert.ok(made.includes("FORM_DETAILS_LABEL") && made.includes("FORMTEXTAREA_MARK"), "the visible textarea label/value was not included in the request");
+      assert.ok(made.includes("FORM_STATUS_LABEL") && made.includes("FORMSELECT_MARK"), "the selected dropdown option was not included in the request");
+      assert.ok(!made.includes("PASSWORD_SHOULD_NOT_LEAK"), "a password value was included in the request");
+      assert.ok(!made.includes("HIDDEN_SHOULD_NOT_LEAK"), "a hidden input value was included in the request");
+      assert.ok(questionCarries("FORMVALUE_MARK"), "the current form data was not attached to the model's current user request");
     });
   });
 
