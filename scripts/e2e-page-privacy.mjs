@@ -597,8 +597,8 @@ try {
       await panel.fill("#questionInput", "USERQUESTION_FORM_IMAGE Explain this screenshot in the context of the open form.");
       const before = provider.requests.length;
       await quickAction(panel, "#quickExplainBtn");
-      const made = provider.requests.slice(before).join("\\n");
-      assert.ok(/data:image\\/png;base64,/.test(made), "Explain did not send the user-attached image");
+      const made = provider.requests.slice(before).join("\n");
+      assert.ok(/data:image\/png;base64,/.test(made), "Explain did not send the user-attached image");
       assert.ok(made.includes("USERQUESTION_FORM_IMAGE"), "Explain ignored the question-box text");
       assert.ok(made.includes(PAGE_MARKER), "Explain did not include the current webpage content");
       assert.ok(made.includes("FORM_LABEL_MARK") && made.includes("FORMVALUE_MARK"), "the visible input label/value was not included in the request");
