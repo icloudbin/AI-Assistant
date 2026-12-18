@@ -272,7 +272,7 @@ function extractVisibleFormFields() {
     const tag = el.localName;
     const type = tag === "input" ? String(el.type || "text").toLowerCase() : tag;
     if (["hidden", "password", "file", "submit", "button", "reset", "image"].includes(type)) continue;
-    if (el.getAttribute("autocomplete") === "current-password" || el.getAttribute("autocomplete") === "new-password") continue;
+    if (["current-password", "new-password", "one-time-code", "cc-csc"].includes(String(el.getAttribute("autocomplete") || "").toLowerCase())) continue;
     let value = "";
     if (type === "checkbox" || type === "radio" || el.getAttribute("role") === "checkbox" || el.getAttribute("role") === "radio") {
       if (!el.checked && el.getAttribute("aria-checked") !== "true") continue;
@@ -298,11 +298,23 @@ function extractVisibleFormFields() {
 
 function withPageImages(result) {
   if (!result) return null;
-  const formFields = extractVisibleFormFields();
-  const text = [result.text, formFields].filter(Boolean).join("\n\n");
+  let formFields = extractVisibleFormFields();
+  // Keep form context bounded and reserve room for it even when the article
+  // itself reaches the page-text cap. Form values are often the key context
+  // needed to explain a web form, so they must not be silently cut off at EOF.
+  if (formFields.length > 20000) {
+    formFields = cutAtCodePointBoundary(formFields, 20000);
+    pageTextTruncated = true;
+  }
+  const baseText = String(result.text || "");
+  const baseTextLimit = Math.max(0, PAGE_CONTEXT_CHAR_LIMIT - (formFields ? formFields.length + 2 : 0));
+  const pageText = baseText.length > baseTextLimit
+    ? (pageTextTruncated = true, cutAtCodePointBoundary(baseText, baseTextLimit))
+    : baseText;
+  const text = [pageText, formFields].filter(Boolean).join("\n\n");
   return {
     ...result,
-    text: capPageText(text),
+    text,
     imageUrls: extractPageImageUrls(),
     ...(pageTextTruncated ? { truncated: true } : {}),
   };
