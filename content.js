@@ -259,7 +259,7 @@ function extractVisibleFormFields() {
     } catch { return true; }
     return false;
   };
-  const clean = (value, max = 2000) => String(value ?? "").replace(/[\\t\\r\\n]+/g, " ").replace(/\\s{2,}/g, " ").trim().slice(0, max);
+  const clean = (value, max = 2000) => String(value ?? "").replace(/[\t\r\n]+/g, " ").replace(/\s{2,}/g, " ").trim().slice(0, max);
   const labelFor = (el) => {
     const labelledBy = clean(el.getAttribute("aria-labelledby"))
       .split(" ").filter(Boolean).map((id) => document.getElementById(id)?.innerText || "").filter(Boolean).join(" ");
@@ -287,19 +287,19 @@ function extractVisibleFormFields() {
     value = clean(value);
     if (!value) continue;
     const label = labelFor(el);
-    const key = `${label.toLowerCase()}\\u0000${value.toLowerCase()}`;
+    const key = `${label.toLowerCase()}|${value.toLowerCase()}`;
     if (seen.has(key)) continue;
     seen.add(key);
     lines.push(`- ${label}: ${value}`);
     if (lines.length >= 100) break;
   }
-  return lines.length ? `VISIBLE FORM FIELDS:\\n${lines.join("\\n")}` : "";
+  return lines.length ? `VISIBLE FORM FIELDS:\n${lines.join("\n")}` : "";
 }
 
 function withPageImages(result) {
   if (!result) return null;
   const formFields = extractVisibleFormFields();
-  const text = [result.text, formFields].filter(Boolean).join("\\n\\n");
+  const text = [result.text, formFields].filter(Boolean).join("\n\n");
   return {
     ...result,
     text: capPageText(text),
