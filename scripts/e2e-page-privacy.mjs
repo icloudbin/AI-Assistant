@@ -549,11 +549,16 @@ try {
       await waitFor(async () => (await panel.$$eval("#attachmentList .attachment-state", (els) => els.map((e) => e.textContent))).some((value) => /ready/i.test(value)), "the user image to be ready");
       await panel.fill("#questionInput", "USERQUESTION_IMAGE Explain the trend in this chart.");
       let before = provider.requests.length;
+      const beforeQueries = tavily.queries.length;
       await quickAction(panel, "#quickExplainBtn");
       let made = provider.requests.slice(before).join("\n");
       assert.ok(/data:image\/png;base64,/.test(made), "Explain did not send the user-attached image");
       assert.ok(made.includes("USERQUESTION_IMAGE"), "Explain ignored the typed question accompanying the image");
+      assert.ok(made.includes("Explain only the content of the image(s) attached by the user"), "Explain did not use the image-only instruction");
       assert.ok(!made.includes(PAGE_MARKER), "Explain sent the current page with the user image");
+      assert.ok(!made.includes("PAGESELECTIONMARK"), "Explain read the active page selection with the user image");
+      assert.ok(!made.includes("HISTORYMARK"), "Explain replayed earlier conversation history with the user image");
+      assert.equal(tavily.queries.length, beforeQueries, "Explain must not send an image-only request to Tavily");
 
       // Fact Check must not read the page selection when the checkbox is off.
       await panel.fill("#questionInput", "USERCLAIMMARK: this user-supplied claim should be checked.");
