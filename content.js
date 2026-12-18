@@ -268,7 +268,7 @@ function extractVisibleFormFields() {
     return clean(el.getAttribute("aria-label") || labelledBy || labels || wrapping || el.getAttribute("title") || el.getAttribute("placeholder") || el.name || el.id || "Unlabelled field", 240);
   };
   for (const el of controls) {
-    if (!el || hiddenByStyle(el) || el.disabled) continue;
+    if (!el || hiddenByStyle(el)) continue;
     const tag = el.localName;
     const type = tag === "input" ? String(el.type || "text").toLowerCase() : tag;
     if (["hidden", "password", "file", "submit", "button", "reset", "image"].includes(type)) continue;
