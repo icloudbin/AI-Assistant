@@ -593,7 +593,7 @@ try {
       assert.equal(await boxChecked(panel), true, "Read current page should be enabled for this test");
       await waitBar(panel, `${PAGE_MARKER} Title`);
       await dropFile(panel, RED_PNG_B64, "form-review.png");
-      await waitFor(async () => (await panel.$eval("#attachmentList .attachment-state", (els) => els.map((e) => e.textContent))).some((value) => /ready/i.test(value)), "the user image to be ready");
+      await waitFor(async () => (await panel.$$eval("#attachmentList .attachment-state", (els) => els.map((e) => e.textContent))).some((value) => /ready/i.test(value)), "the user image to be ready");
       await panel.fill("#questionInput", "USERQUESTION_FORM_IMAGE Explain this screenshot in the context of the open form.");
       const before = provider.requests.length;
       await quickAction(panel, "#quickExplainBtn");
