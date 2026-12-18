@@ -308,9 +308,11 @@ function withPageImages(result) {
   }
   const baseText = String(result.text || "");
   const baseTextLimit = Math.max(0, PAGE_CONTEXT_CHAR_LIMIT - (formFields ? formFields.length + 2 : 0));
-  const pageText = baseText.length > baseTextLimit
-    ? (pageTextTruncated = true, cutAtCodePointBoundary(baseText, baseTextLimit))
-    : baseText;
+  let pageText = baseText;
+  if (baseText.length > baseTextLimit) {
+    pageTextTruncated = true;
+    pageText = cutAtCodePointBoundary(baseText, baseTextLimit);
+  }
   const text = [pageText, formFields].filter(Boolean).join("\n\n");
   return {
     ...result,
