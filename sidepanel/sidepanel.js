@@ -4012,6 +4012,11 @@ async function runQuickPageAction(apiPromptKey, displayPromptKey, factCheck = fa
   const composerQuestion = questionInput.value.trim();
   const hasReadyUserImage = attachments.some((a) => a.status === "ready" && a.kind === "image" && a.dataUrl);
   const factCheckImageMode = factCheck === true && hasReadyUserImage;
+  // With page reading disabled, Explain + a user-supplied image is an image-only
+  // request. Do not run Explain's forced Tavily preflight: it is neither needed
+  // to interpret the image nor permitted by the user's source boundary.
+  const explainImageMode = !includeCurrentPage && apiPromptKey === "quickExplain_prompt" && hasReadyUserImage;
+  const effectiveForceWebResearch = forceWebResearch && !explainImageMode;
   const effectiveApiPromptKey = factCheckImageMode ? "quickFactCheckImage_prompt" : apiPromptKey;
   const effectiveDisplayPromptKey = factCheckImageMode ? "quickFactCheckImage_display" : displayPromptKey;
   let apiPrompt = t("en", effectiveApiPromptKey, vars.api);
@@ -4026,7 +4031,9 @@ async function runQuickPageAction(apiPromptKey, displayPromptKey, factCheck = fa
     const scopedPrompts = {
       quickSummarize_prompt: "Summarize only the text and files/images supplied by the user.",
       quickTranslate_prompt: `Translate only the user-provided text or attached image(s) into ${t("en", target?.nameKey || "contextAction_language_en")}, preserving the original formatting where possible.`,
-      quickExplain_prompt: "Explain only the user's question and attached files/images clearly. Focus on the main ideas, purpose, and important details.",
+      quickExplain_prompt: explainImageMode
+        ? "Explain only the content of the image(s) attached by the user. Examine the visible text, fields, labels, layout, and meaning in those image(s). Do not read, infer from, or refer to the currently open webpage or web form, and do not use earlier conversation history."
+        : "Explain only the user's question and attached files/images clearly. Focus on the main ideas, purpose, and important details.",
       quickKeyPoints_prompt: "Extract the most important points only from the user's question and attached files/images.",
       quickFactCheck_prompt: factCheckImageMode ? apiPrompt : "Fact-check only factual claims in the user's question and attached files/images. For each key claim, give a verdict (Accurate / Inaccurate / Misleading / Unverifiable), briefly explain the evidence, and cite authoritative sources where known. Do not use the current browser page or its selection.",
     };
@@ -4062,9 +4069,9 @@ async function runQuickPageAction(apiPromptKey, displayPromptKey, factCheck = fa
     displayPrompt,
     factCheck,
     factCheckSelectedText,
-    !factCheck && !forceWebResearch,
+    !factCheck && !effectiveForceWebResearch,
     true,
-    forceWebResearch,
+    effectiveForceWebResearch,
     translateMode,
     translateSource,
     "text",
