@@ -240,10 +240,72 @@ function extractPageImageUrls() {
   return urls;
 }
 
+// Capture the currently visible values of ordinary form controls alongside
+// readable page text. The article text walker intentionally skips input,
+// select and textarea elements because their values are properties, not text
+// nodes; without this pass, an enabled page-reading request could omit the
+// actual information a user entered into a web form.
+function extractVisibleFormFields() {
+  if (!document.body) return "";
+  const controls = Array.from(document.querySelectorAll("input, textarea, select, [contenteditable='true'], [role='textbox'], [role='combobox'], [role='checkbox'], [role='radio']"));
+  const lines = [];
+  const seen = new Set();
+  const hiddenByStyle = (el) => {
+    if (el.closest("[hidden], [aria-hidden='true']")) return true;
+    try {
+      const style = getComputedStyle(el);
+      if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse" || Number(style.opacity) === 0) return true;
+      if (typeof el.checkVisibility === "function" && !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return true;
+    } catch { return true; }
+    return false;
+  };
+  const clean = (value, max = 2000) => String(value ?? "").replace(/[\\t\\r\\n]+/g, " ").replace(/\\s{2,}/g, " ").trim().slice(0, max);
+  const labelFor = (el) => {
+    const labelledBy = clean(el.getAttribute("aria-labelledby"))
+      .split(" ").filter(Boolean).map((id) => document.getElementById(id)?.innerText || "").filter(Boolean).join(" ");
+    const labels = Array.from(el.labels || []).map((label) => label.innerText || label.textContent || "").join(" ");
+    const wrapping = el.closest("label")?.innerText || "";
+    return clean(el.getAttribute("aria-label") || labelledBy || labels || wrapping || el.getAttribute("title") || el.getAttribute("placeholder") || el.name || el.id || "Unlabelled field", 240);
+  };
+  for (const el of controls) {
+    if (!el || hiddenByStyle(el) || el.disabled) continue;
+    const tag = el.localName;
+    const type = tag === "input" ? String(el.type || "text").toLowerCase() : tag;
+    if (["hidden", "password", "file", "submit", "button", "reset", "image"].includes(type)) continue;
+    if (el.getAttribute("autocomplete") === "current-password" || el.getAttribute("autocomplete") === "new-password") continue;
+    let value = "";
+    if (type === "checkbox" || type === "radio" || el.getAttribute("role") === "checkbox" || el.getAttribute("role") === "radio") {
+      if (!el.checked && el.getAttribute("aria-checked") !== "true") continue;
+      value = el.value || el.getAttribute("aria-label") || "checked";
+    } else if (tag === "select") {
+      value = Array.from(el.selectedOptions || []).map((option) => option.textContent || option.label || option.value).join(", ");
+    } else if (tag === "textarea" || tag === "input") {
+      value = el.value;
+    } else {
+      value = el.innerText || el.textContent || el.getAttribute("aria-valuetext") || el.getAttribute("aria-valuenow") || "";
+    }
+    value = clean(value);
+    if (!value) continue;
+    const label = labelFor(el);
+    const key = `${label.toLowerCase()}\\u0000${value.toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    lines.push(`- ${label}: ${value}`);
+    if (lines.length >= 100) break;
+  }
+  return lines.length ? `VISIBLE FORM FIELDS:\\n${lines.join("\\n")}` : "";
+}
+
 function withPageImages(result) {
-  return result
-    ? { ...result, imageUrls: extractPageImageUrls(), ...(pageTextTruncated ? { truncated: true } : {}) }
-    : null;
+  if (!result) return null;
+  const formFields = extractVisibleFormFields();
+  const text = [result.text, formFields].filter(Boolean).join("\\n\\n");
+  return {
+    ...result,
+    text: capPageText(text),
+    imageUrls: extractPageImageUrls(),
+    ...(pageTextTruncated ? { truncated: true } : {}),
+  };
 }
 
 // A result only counts as a usable "article" if it clears this much text -
