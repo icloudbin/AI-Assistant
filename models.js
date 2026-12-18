@@ -25,6 +25,53 @@ export function cutAtCodePointBoundary(text, max) {
   return value.slice(0, end);
 }
 
+const VISIBLE_FORM_FIELDS_HEAD = "VISIBLE FORM FIELDS:\n";
+const MAX_FORM_FIELDS_RATIO = 0.5;
+
+/**
+ * Truncates extracted page context text to a model's character budget while
+ * preserving the trailing VISIBLE FORM FIELDS section when present.
+ */
+export function truncatePageContextText(text, maxChars) {
+  const raw = String(text ?? "");
+  const limit = Math.max(0, Math.floor(Number(maxChars) || 0));
+  if (raw.length <= limit) return raw;
+  const trimToLine = (value, cap) => {
+    let cut = cutAtCodePointBoundary(value, cap);
+    const nl = cut.lastIndexOf("\n");
+    if (nl > cap * 0.8) cut = cut.slice(0, nl);
+    return cut;
+  };
+  let body = raw;
+  let formBlock = "";
+  if (raw.startsWith(`${VISIBLE_FORM_FIELDS_HEAD}- `)) {
+    body = "";
+    formBlock = raw;
+  } else {
+    const marker = `\n\n${VISIBLE_FORM_FIELDS_HEAD}`;
+    const idx = raw.lastIndexOf(marker);
+    if (idx >= 0) {
+      const candidateForm = raw.slice(idx + 2);
+      if (candidateForm.startsWith(`${VISIBLE_FORM_FIELDS_HEAD}- `)) {
+        body = raw.slice(0, idx);
+        formBlock = candidateForm;
+      }
+    }
+  }
+  if (!formBlock) return trimToLine(raw, limit);
+  const maxForm = body
+    ? Math.min(limit, Math.max(0, Math.floor(limit * MAX_FORM_FIELDS_RATIO)))
+    : limit;
+  if (formBlock.length > maxForm) {
+    formBlock = trimToLine(formBlock, maxForm);
+  }
+  if (!body) return formBlock;
+  const separator = formBlock ? "\n\n" : "";
+  const bodyCap = Math.max(0, limit - formBlock.length - separator.length);
+  const cutBody = bodyCap > 0 ? trimToLine(body, bodyCap) : "";
+  return [cutBody, formBlock].filter(Boolean).join("\n\n");
+}
+
 // maxPageChars: cap on the current-page text sent with a request (about 4
 // characters per token). Groq's free tier rejects or rate-limits large
 // requests, so it gets a much smaller budget than DeepSeek.

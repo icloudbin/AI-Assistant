@@ -1,5 +1,5 @@
 // background.js (root directory)
-import { findKnownModel, DEFAULT_MAX_PAGE_CHARS, MAX_PAGE_CONTEXT_CHARS, cutAtCodePointBoundary } from "./models.js";
+import { findKnownModel, DEFAULT_MAX_PAGE_CHARS, MAX_PAGE_CONTEXT_CHARS, cutAtCodePointBoundary, truncatePageContextText } from "./models.js";
 import { AUTO_WEB_RESEARCH_KEY, LANGUAGE_STORAGE_KEY, PENDING_CONTEXT_ACTION_KEY } from "./storage-keys.js";
 import { getStoredLanguage, t } from "./i18n.js";
 import { restoreSettingsFromBackupOnce } from "./settings-storage.js";
@@ -643,9 +643,7 @@ chrome.runtime.onConnect.addListener((port) => {
       // pageCap equals that limit (the extracted text is always <= 120k), and
       // the user was never told the page was shortened.
       if (translateMode !== true && requestPageContext && !requestPageContext.captureFailed && ((requestPageContext.text || "").length > pageCap || requestPageContext.truncated === true)) {
-        let cut = cutAtCodePointBoundary(requestPageContext.text, pageCap);
-        const nl = cut.lastIndexOf("\n");
-        if (nl > pageCap * 0.8) cut = cut.slice(0, nl);
+        const cut = truncatePageContextText(requestPageContext.text, pageCap);
         requestPageContext = { ...requestPageContext, text: cut };
         safePost({ type: "NOTICE", text: t(lang, "bg_notice_pageTruncated_template", { model: model.label, chars: String(cut.length) }), requestId });
       }

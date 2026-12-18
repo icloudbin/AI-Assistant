@@ -709,6 +709,26 @@ delete store.customPrompt;
   check("image fact check: sends image and image-only fact-check prompt", modelBodies.includes(imgData) && modelBodies.includes("fact check on the attached image(s) only"));
 }
 
+// Per-model page truncation on Groq (24k cap) preserves trailing VISIBLE FORM FIELDS.
+{
+  const longArticle = "Paragraph about product specs. ".repeat(1200);
+  const formFields = "VISIBLE FORM FIELDS:\n- Account reference: FORMVALUE_KEEP_MARK\n- Status: Submitted";
+  r = await ask({
+    question: "Explain this page",
+    modelId: "groq-gpt-oss-120b",
+    pageContext: {
+      tabId: 1,
+      title: "Form Page",
+      url: "https://e.com/form",
+      text: `${longArticle}\n\n${formFields}`,
+    },
+    includePageContext: true,
+    noWebResearch: true,
+  });
+  const modelBody = r.sent.filter((s) => !s.url.includes("tavily")).map((s) => s.body).join(" ");
+  check("Groq pageCap truncation keeps VISIBLE FORM FIELDS", r.final.type === "DONE" && modelBody.includes("FORMVALUE_KEEP_MARK") && r.notices.some((n) => /24,?000|first/i.test(n)), `final=${r.final.type} notices=${r.notices.join("|")}`);
+}
+
 // Filter off: the same data must pass through unchanged (proves the test can detect leaks).
 store.piiFilterEnabled = false;
 const off = await ask({ question: "x", pageContext, noWebResearch: true });

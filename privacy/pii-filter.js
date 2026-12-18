@@ -770,8 +770,10 @@ function foldFullWidth(text) {
 // The candidate is a plain non-whitespace run (linear). Escapes are decoded run
 // by run, so a stray "%" or an invalid byte sequence next to a valid escape does
 // not stop the valid one from being read.
-const PCT_URL_CANDIDATE_RE = /(?:https?:\/\/|mailto:)\S+/gi;
+const PCT_URL_CANDIDATE_RE = /(?:https?:\/\/|mailto:)(?:[^\s()<>[\]]|\([^\s()<>[\]]*\))+/gi;
 const PCT_RUN_RE = /(?:%[0-9A-Fa-f]{2})+/g;
+const PCT_WS_RE = /%(?:0[9aAdD]|20)/;
+const URL_QUERY_SECRET_RE = /([?&](?:[\w-]*?(?:api[_-]?key|token|sig|signature|secret|password|pwd|credential)|key|auth)=)([^&#\[\]\s]+)/gi;
 function decodePercentRuns(url) {
   return url.replace(PCT_RUN_RE, (run) => {
     try { return decodeURIComponent(run); } catch { return run; }
@@ -779,10 +781,23 @@ function decodePercentRuns(url) {
 }
 function redactPercentEncodedUrls(text, session) {
   return text.replace(PCT_URL_CANDIDATE_RE, (url) => {
-    const decoded = decodePercentRuns(url);
-    if (decoded === url) return url;
+    // Only pre-redact query secrets that contain percent-encoded whitespace
+    // (which would split the value at the space after decoding); other
+    // parameters (e.g. ?name=John%20Smith) must decode first so multi-word
+    // rules match the whole value.
+    const preRedacted = url.replace(URL_QUERY_SECRET_RE, (m, head, val) => {
+      if (!PCT_WS_RE.test(val)) return m;
+      const rep = `${head}[SECRET]`;
+      return session ? numberPlaceholder(m, rep, session) : rep;
+    });
+    if (!preRedacted.includes("%")) return preRedacted;
+    const decoded = decodePercentRuns(preRedacted);
+    if (decoded === preRedacted) return preRedacted;
     const redacted = redactSensitive(decoded, session, 1);
-    return redacted === decoded ? url : redacted;
+    if (redacted === decoded) return preRedacted;
+    // Keep spaces/whitespace re-encoded in unredacted URL segments so a path
+    // like /my%20page inside a Markdown link keeps valid link syntax.
+    return redacted.replace(/\s/g, (ch) => encodeURIComponent(ch));
   });
 }
 

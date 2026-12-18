@@ -12,6 +12,7 @@ import {
   resolveModelId,
   findModelIdByLabel,
   cutAtCodePointBoundary,
+  truncatePageContextText,
 } from "../models.js";
 
 // ---------- 1. Catalog integrity & constants ----------
@@ -89,6 +90,25 @@ assert.equal(cutAtCodePointBoundary("abc", 10), "abc", "short text unchanged");
 assert.equal(cutAtCodePointBoundary("a😀b", 2), "a", "a high surrogate at the boundary is backed off");
 assert.equal(cutAtCodePointBoundary("a😀b", 3), "a😀", "a complete surrogate pair is kept");
 assert.equal(cutAtCodePointBoundary("a😀b", 0), "", "zero limit returns empty string");
+
+// ---------- 6. Page-context truncation preserves trailing form fields ------
+{
+  const body = "Article sentence.\n".repeat(2000);
+  const form = "VISIBLE FORM FIELDS:\n- Account reference: FORMVALUE_MARK\n- Status: Submitted";
+  const combined = `${body.trimEnd()}\n\n${form}`;
+  const cut = truncatePageContextText(combined, 24000);
+  assert.ok(cut.length <= 24000, `truncated text fits within 24000 chars (${cut.length})`);
+  assert.ok(cut.includes("VISIBLE FORM FIELDS:\n- Account reference: FORMVALUE_MARK"), "form fields survive page truncation");
+  assert.ok(cut.includes("Article sentence."), "leading article body survives alongside form fields");
+
+  const hugeForm = "VISIBLE FORM FIELDS:\n" + Array.from({ length: 400 }, (_, i) => `- Field ${i}: ${"x".repeat(60)}`).join("\n");
+  const cutHuge = truncatePageContextText(`${body.trimEnd()}\n\n${hugeForm}`, 24000);
+  assert.ok(cutHuge.length <= 24000, "huge form + body fits within cap");
+  assert.ok(cutHuge.includes("Article sentence.") && cutHuge.includes("VISIBLE FORM FIELDS:\n"), "both body and bounded form fields kept");
+
+  const formOnly = truncatePageContextText(hugeForm, 2000);
+  assert.ok(formOnly.length <= 2000 && formOnly.startsWith("VISIBLE FORM FIELDS:\n"), "form-only text fits within cap");
+}
 
 console.log("OK: models.js — catalog integrity, vision capability flags, aliases, strict & tolerant lookups, surrogate-safe cuts.");
 process.exit(0);

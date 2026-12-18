@@ -1486,7 +1486,7 @@ async function fetchPageImages(imageUrls, tabId) {
       target: { tabId },
       func: fetchImagesInPage,
       args: [requested, PAGE_IMAGE_FETCH_TIMEOUT_MS, Date.now() + PAGE_IMAGE_TOTAL_BUDGET_MS, PAGE_IMAGE_MAX_BYTES],
-    }), 10000);
+    }), PAGE_IMAGE_TOTAL_BUDGET_MS + 2000);
     return collectPageImageResults(requested, injection?.[0]?.result);
   } catch (err) {
     // Restricted pages (chrome://, the Web Store) refuse script injection.
@@ -3434,7 +3434,7 @@ async function handleSubmit(e, forcedQuestion = null, forcedIncludePageContext =
   let userBubble = null;
   let pushedMessage = null;
   let pushedConversationId = null;
-  const rollbackSubmit = () => {
+  const rollbackSubmit = (restoreAttachments = false) => {
     const targetConversationId = pushedConversationId;
     if (pushedMessage) {
       // The question may already have been saved; the merge on save is a union,
@@ -3454,12 +3454,18 @@ async function handleSubmit(e, forcedQuestion = null, forcedIncludePageContext =
       userBubble.remove();
       userBubble = null;
     }
+    if (restoreAttachments && readyAttachmentsSnapshot.length) {
+      const existingIds = new Set(attachments.map((a) => a.id));
+      attachments = [...readyAttachmentsSnapshot.filter((a) => !existingIds.has(a.id)), ...attachments];
+      renderAttachments();
+    }
     if (currentConversationId === targetConversationId && !history.length) {
       currentConversationId = null;
       emptyState.hidden = false;
     }
     saveConversations().catch(notifyHistorySaveFailure);
   };
+  let readyAttachmentsSnapshot = [];
   try {
     const attachPageVisuals = await shouldAttachPageVisuals(includePageImages, selectedModel);
     // First cancel check, BEFORE anything is cleared, pushed or created: this
@@ -3476,6 +3482,7 @@ async function handleSubmit(e, forcedQuestion = null, forcedIncludePageContext =
       ? String(forcedDisplayQuestion).trim()
       : (questionForRequest || t(currentLang, "attachedFilesFallback"));
     const readyAttachments = attachments.filter((a) => a.status === "ready");
+    readyAttachmentsSnapshot = readyAttachments;
     // Images the user attached themselves are explicit intent. The automatic
     // page visuals (page images + screenshot) exist so a quick action can
     // discuss a page's own visuals - they must never STACK on top of the
@@ -3508,6 +3515,13 @@ async function handleSubmit(e, forcedQuestion = null, forcedIncludePageContext =
     const baseQuestionForApi = questionForRequest || "Please analyze the attached files.";
     pushedMessage = createMessage({ role: "user", content: baseQuestionForApi, ...(attachmentList.length ? { attachments: attachmentList } : {}), displayContent, modelLabel: "" }, history);
     history.push(pushedMessage);
+    // Attachments are one-shot and have already been captured into
+    // `readyAttachments`, `attachmentList`, `userBubble`, and `pushedMessage`.
+    // Clear them right away (before awaiting save/page capture) so clicking
+    // Stop during page capture cannot leave the chips behind to be sent a
+    // second time on the next submit. Chips still reading stay.
+    attachments = attachments.filter((a) => a.status === "reading");
+    renderAttachments();
     if (!currentConversationId) {
       currentConversationId = createConversation().id;
     }
@@ -3763,7 +3777,7 @@ async function handleSubmit(e, forcedQuestion = null, forcedIncludePageContext =
       if (!isCancelled()) {
         currentRequestId = null;
         autoScrollEnabled = false;
-        rollbackSubmit();
+        rollbackSubmit(true);
         addBubble("error", t(currentLang, "error_withMessage_template", { message: err?.message || String(err) }));
         setStreaming(false);
         // Give the user their text back, same as the outer catch below: the
@@ -3772,24 +3786,13 @@ async function handleSubmit(e, forcedQuestion = null, forcedIncludePageContext =
       }
       return;
     }
-
-    // Attachments are one-shot. Everything this request needed was captured
-    // above (readyAttachments / attachmentList), the user bubble already lists
-    // the file names, and the assistant reply will be appended to the same
-    // conversation - so the chips are removed now. Previously they stayed,
-    // silently re-uploading every attached image with each follow-up message
-    // (and re-sending the attachment text) until the user removed every
-    // chip by hand. Chips that are STILL READING are kept: their files were
-    // not part of this request, and removing the chip would hide that.
-    attachments = attachments.filter((a) => a.status === "reading");
-    renderAttachments();
   } catch (err) {
     console.error("[AI Assistant] Request failed before it could be sent:", err);
     if (!posted) {
       if (!isCancelled()) {
         currentRequestId = null;
         autoScrollEnabled = false;
-        rollbackSubmit();
+        rollbackSubmit(true);
         addBubble("error", t(currentLang, "error_withMessage_template", { message: err?.message || String(err) }));
         setStreaming(false);
         // Give the user their text back: it was cleared from the composer on submit.

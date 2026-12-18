@@ -858,6 +858,20 @@ check("without a session plain placeholders are used", R("jane@x.com") === "[EMA
     const out = R("[Confirm](https://shop.example.com/c?email=john%40example.com) or [write](mailto:jane%40example.org)", s);
     check("links in markdown: the closing parenthesis stays", out === "[Confirm](https://shop.example.com/c?email=[EMAIL#1]) or [write](mailto:[EMAIL#2])", out);
   }
+  {
+    // Multi-word percent-encoded query secret (%20) must be redacted as one
+    // [SECRET], not truncated at the first decoded space; and %20 in the URL
+    // path must remain encoded so Markdown links stay valid.
+    const s = createRedactionSession();
+    const url = "https://example.com/?token=my%20secret%20key&page=2";
+    const red = R(url, s);
+    check("percent-encoded multi-word query secret is redacted whole", red === "https://example.com/?token=[SECRET#1]&page=2", red);
+    check("... and restores completely", restorePlaceholders(red, s) === url, restorePlaceholders(red, s));
+    const md = "[Open](https://example.com/my%20page?email=john%40example.com&token=my%20secret%20key)";
+    const mdRed = R(md, s);
+    check("markdown link with %20 path + query secret preserves valid link and redacts all secrets",
+      mdRed === "[Open](https://example.com/my%20page?email=[EMAIL#1]&token=[SECRET#1])", mdRed);
+  }
 }
 
 // ---- Multi-turn history: assistant piiMap seeding & collision remapping ----

@@ -1,5 +1,13 @@
 # Changelog
 
+## Preserve form context, image budget, attachment cleanup, and URL PII redaction (v1.10.195)
+
+- Preserve trailing `VISIBLE FORM FIELDS` when per-model page context limits (such as Groq's 24k cap) truncate long pages.
+- Align `fetchPageImages()` outer deadline with `PAGE_IMAGE_TOTAL_BUDGET_MS` (15 s + margin) so slower pages do not discard already-fetched images at 10 s.
+- Clear submitted attachments immediately when the user message is committed in `handleSubmit()`, preventing Stop during page capture from re-sending the same attachments on the next submit.
+- Pre-redact percent-encoded whitespace query secrets in `pii-filter.js` and preserve `%20` in unredacted URL paths inside Markdown links.
+- Build bumped to 1.10.195.
+
 ## Include visible form fields when reading the current page (v1.10.194)
 
 - Add visible input, textarea, select, and accessible custom-control labels and current values to extracted page context.
