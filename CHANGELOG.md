@@ -1,5 +1,13 @@
 # Changelog
 
+## Explain analyzes dropped images only when Read current page is off (v1.10.193)
+
+- When the user turns off Read current page and clicks Explain with a dropped or pasted image, the request now explicitly analyzes only the supplied image(s) and the user's question.
+- Disable Explain's forced Tavily search for this image-only mode. The request does not send a web-form/page query to the search provider.
+- Extend the page-privacy browser regression test to verify the image-only instruction, exclusion of page text/selection/history, and zero Tavily requests.
+- Build bumped to 1.10.193.
+
+
 ## Quick actions respect Read current page (v1.10.192)
 
 - Summarize, Translate, Explain, Key Points and Fact Check now obey the Read Current Page checkbox.
