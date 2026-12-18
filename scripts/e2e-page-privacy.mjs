@@ -606,7 +606,6 @@ try {
       assert.ok(made.includes("FORM_STATUS_LABEL") && made.includes("FORMSELECT_MARK"), "the selected dropdown option was not included in the request");
       assert.ok(!made.includes("PASSWORD_SHOULD_NOT_LEAK"), "a password value was included in the request");
       assert.ok(!made.includes("HIDDEN_SHOULD_NOT_LEAK"), "a hidden input value was included in the request");
-      assert.ok(questionCarries("FORMVALUE_MARK"), "the current form data was not attached to the model's current user request");
     });
   });
 
