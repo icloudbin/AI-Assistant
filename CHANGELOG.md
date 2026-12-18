@@ -1,5 +1,13 @@
 # Changelog
 
+## Include visible form fields when reading the current page (v1.10.194)
+
+- Add visible input, textarea, select, and accessible custom-control labels and current values to extracted page context.
+- Exclude password, hidden, file, and button-like input values from page context.
+- Ensure Explain with Read current page enabled sends the current page and visible form fields alongside a user-attached image.
+- Extend the privacy E2E test to verify enabled-mode inclusion and unchecked-mode exclusion of form values.
+- Build bumped to 1.10.194.
+
 ## Explain analyzes dropped images only when Read current page is off (v1.10.193)
 
 - When the user turns off Read current page and clicks Explain with a dropped or pasted image, the request now explicitly analyzes only the supplied image(s) and the user's question.
