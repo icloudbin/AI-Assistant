@@ -370,5 +370,59 @@ await test("Stop ends a long pause at once: no further request, no error, nothin
   }
 });
 
+await test("Groq Qwen OTPM Limit 1000 fallback propagates across translation batches without sleeping", async () => {
+  const savedKey = store.groqApiKey;
+  store.groqApiKey = "gsk_test_groq";
+  waits.length = 0;
+  const requests = [];
+  globalThis.fetch = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    requests.push(body);
+    if (!body.max_completion_tokens) {
+      return new Response(JSON.stringify({
+        error: { message: "Request too large for model `qwen/qwen3.8-27b` in organization `o` service tier `on_demand` on output tokens per minute (OTPM): Limit 1000, Requested 1916. The request's expected output tokens exceed the enforced limit; reduce max_tokens (or the request's expected output) and try again." },
+      }), { status: 429 });
+    }
+    return sseResponse(answerNumberedLines(body));
+  };
+  const posted = [];
+  let onMessage = null;
+  listeners.connect({
+    name: "ai-chat",
+    sender: { id: "testid", url: "chrome-extension://testid/sidepanel/sidepanel.html" },
+    postMessage: (m) => posted.push(m),
+    disconnect() {},
+    onMessage: { addListener: (fn) => { onMessage = fn; } },
+    onDisconnect: noopEvent,
+  });
+  try {
+    await onMessage({
+      type: "ASK",
+      payload: {
+        requestId: "r-qwen-otpm",
+        question: "Translate to French",
+        pageContext: null,
+        includePageContext: false,
+        history: [],
+        modelId: "groq-qwen3.8-27b",
+        translateMode: true,
+        translateSource: LONG_SOURCE,
+        noWebResearch: true,
+      },
+    });
+    const reply = posted.filter((m) => m.type === "CHUNK").map((m) => m.delta).join("");
+    assert.ok(posted.some((m) => m.type === "DONE"), `expected DONE, got: ${JSON.stringify(posted.find((m) => m.type === "ERROR"))}`);
+    assert.equal(reply, LONG_TRANSLATED);
+    assert.deepEqual(waits, [], "OTPM admission fallback retries immediately without backoff sleep");
+    assert.equal(requests.length, BATCHES + 1, "only the first batch hits 429 once before clamping");
+    assert.equal(requests[0].max_completion_tokens, undefined, "batch 1 starts uncapped");
+    for (let i = 1; i < requests.length; i++) {
+      assert.equal(requests[i].max_completion_tokens, 1000, `request ${i + 1} sends learned Limit 1000 up front`);
+    }
+  } finally {
+    if (savedKey === undefined) delete store.groqApiKey; else store.groqApiKey = savedKey;
+  }
+});
+
 console.log(`\n${results.filter(Boolean).length}/${results.length} passed`);
 process.exit(results.every(Boolean) ? 0 : 1);

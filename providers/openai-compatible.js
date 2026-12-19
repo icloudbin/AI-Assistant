@@ -317,6 +317,54 @@ async function streamDeepSeek(model, question, pageContext, history, images, ctx
   await readSse(resp, extractOpenAIDelta, ctx, openAICompatibleStreamError);
 }
 
+// Groq OTPM admission refusals begin "Request too large ... on output tokens
+// per minute (OTPM): Limit <N>, Requested <M>. The request's expected output
+// tokens exceed the enforced limit; reduce max_tokens...". By contrast, a
+// sliding-window bucket exhaustion ("Rate limit reached ... Used <U>") is a
+// transient quota wait handled via Retry-After, not a per-request cap mismatch.
+const OTPM_ADMISSION_RE = /\bRequest too large\b|\bexpected output tokens exceed\b|\breduce max_tokens\b/i;
+const OTPM_BUCKET_EXHAUSTED_RE = /\bRate limit reached\b|\bUsed\s+[\d,]+\b/i;
+
+function parsePositiveIntMatch(text, re) {
+  const m = text.match(re);
+  if (!m) return null;
+  const n = Number(m[1].replace(/,/g, ""));
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
+// Decides whether a Groq 429 OTPM admission refusal can be retried once with a
+// lower (or omitted) `max_completion_tokens`. Remembers the adjusted cap on
+// `ctx` so later batches of a multi-batch translation send it up front.
+function groqOtpmFallbackBody(preRead, body, ctx) {
+  if (!PROVIDER_OUTPUT_RATE_RE.test(preRead)) return null;
+  if (OTPM_BUCKET_EXHAUSTED_RE.test(preRead)) return null;
+  if (!OTPM_ADMISSION_RE.test(preRead) && !body.max_completion_tokens) return null;
+
+  const limit = parsePositiveIntMatch(preRead, /\bLimit\s+([\d,]+)\b/i);
+  const requested = parsePositiveIntMatch(preRead, /\bRequested\s+([\d,]+)\b/i);
+
+  if (limit !== null) {
+    const current = body.max_completion_tokens;
+    const canClamp = current ? limit < current : (requested === null || limit < requested);
+    if (canClamp) {
+      ctx.groqMaxCompletionTokens = limit;
+      delete ctx.groqOmitMaxCompletionTokens;
+      return { ...body, max_completion_tokens: limit };
+    }
+    // Already at or below the advertised Limit: do not widen back to uncapped.
+    return null;
+  }
+
+  if (body.max_completion_tokens) {
+    ctx.groqOmitMaxCompletionTokens = true;
+    delete ctx.groqMaxCompletionTokens;
+    const uncapped = { ...body };
+    delete uncapped.max_completion_tokens;
+    return uncapped;
+  }
+  return null;
+}
+
 // Groq OpenAI-compatible Chat Completions API.
 async function streamGroq(model, question, pageContext, history, images, ctx) {
   // Read the current Groq key directly from extension storage. The legacy
@@ -327,6 +375,9 @@ async function streamGroq(model, question, pageContext, history, images, ctx) {
   const customPrompt = customPromptFor(ctx, stored) || "";
   if (!groqApiKey) throw new Error(t(ctx.lang, "bg_error_apiKeyMissing_template", { provider: "Groq" }));
 
+  const maxCompletionTokens = ctx.groqOmitMaxCompletionTokens
+    ? undefined
+    : (ctx.groqMaxCompletionTokens ?? model.maxOutputTokens);
   const body = {
     model: model.apiModel,
     messages: buildMessages(question, pageContext, history, customPrompt, images, ctx.lang, ctx.translateMode, { boundaryId: ctx.boundaryId, attachments: ctx.attachments }),
@@ -334,9 +385,10 @@ async function streamGroq(model, question, pageContext, history, images, ctx) {
     // Catalog-level output cap (see maxOutputTokens in models.js): without
     // it Groq stops the reply at its small per-model default (probed live
     // 2026-11-07: 2048-3072 tokens, finish_reason "length" mid-essay).
-    // Models without the field (qwen3.8-27b) must send NOTHING here - its
-    // free tier rejects any declared cap above 1000 with HTTP 429 OTPM.
-    ...(model.maxOutputTokens && !ctx.groqOmitMaxCompletionTokens ? { max_completion_tokens: model.maxOutputTokens } : {}),
+    // Models without the field (qwen3.8-27b) send nothing initially so Dev
+    // Tier stays uncapped, and fall back to the advertised OTPM Limit below
+    // if the account's free-tier admission check rejects the request.
+    ...(maxCompletionTokens ? { max_completion_tokens: maxCompletionTokens } : {}),
   };
   const init = {
     method: "POST",
@@ -346,25 +398,24 @@ async function streamGroq(model, question, pageContext, history, images, ctx) {
     },
   };
   let resp = await fetchWithHeadersTimeout("https://api.groq.com/openai/v1/chat/completions", { ...init, body: JSON.stringify(body) }, ctx);
-  // A DECLARED output cap is itself admission-checked against the account's
-  // output-tokens-per-minute limit (Groq OTPM): on an account whose limit is
-  // below the catalog cap, EVERY request would 429 where the uncapped default
-  // passed (probe: qwen with a declared 2048 vs an OTPM of 1000; uncapped, the
-  // same request ran to 2048 actual output tokens). Fall back ONCE to the
-  // uncapped body - the reply may then stop at Groq's small default cap
+  // Groq's OTPM admission check compares either our declared
+  // `max_completion_tokens` (e.g. 65536 on GPT-OSS) or its own estimated
+  // expected output (e.g. 1916 on uncapped qwen3.8-27b) against the
+  // account's per-minute output limit (`Limit 1000`). Fall back ONCE by
+  // clamping `max_completion_tokens` to the advertised Limit (or omitting it
+  // if no numeric Limit was given); the reply may then stop at that cap
   // (finish_reason "length", surfaced as usual), which still beats refusing
-  // outright. Remember the fallback on `ctx` so later batches of the same
-  // multi-batch translation omit the cap up front without wasting a 429.
-  if (!resp.ok && resp.status === 429 && body.max_completion_tokens) {
+  // outright. Remember the adjusted cap on `ctx` so later batches of a
+  // multi-batch translation use it up front without wasting a 429.
+  if (!resp.ok && resp.status === 429) {
     const preRead = await readBoundedText(resp).catch(() => "");
-    if (PROVIDER_OUTPUT_RATE_RE.test(preRead)) {
-      ctx.groqOmitMaxCompletionTokens = true;
-      const uncapped = { ...body };
-      delete uncapped.max_completion_tokens;
-      resp = await fetchWithHeadersTimeout("https://api.groq.com/openai/v1/chat/completions", { ...init, body: JSON.stringify(uncapped) }, ctx);
+    const fallbackBody = groqOtpmFallbackBody(preRead, body, ctx);
+    if (fallbackBody) {
+      resp = await fetchWithHeadersTimeout("https://api.groq.com/openai/v1/chat/completions", { ...init, body: JSON.stringify(fallbackBody) }, ctx);
     } else {
-      // A plain rate-limit 429: no retry. The body was already consumed for
-      // the check, so hand it to the error builder instead of re-reading.
+      // A non-OTPM or unrecoverable 429: no retry. The body was already
+      // consumed for the check, so hand it to the error builder instead of
+      // re-reading.
       throw preStreamHttpError(await providerHttpError(resp, ctx.lang, preRead), resp.status, resp.headers);
     }
   }

@@ -1,5 +1,13 @@
 # Changelog
 
+## Clamp Groq output tokens to advertised OTPM admission limit (v1.10.196)
+
+- Handle Groq HTTP 429 OTPM admission refusals (`Request too large ... on output tokens per minute (OTPM): Limit <N>, Requested <M>`) even when `max_completion_tokens` was omitted (such as `qwen/qwen3.8-27b` free-tier requests estimated at 1916 against Limit 1000).
+- Clamp `max_completion_tokens` to the advertised `Limit` and retry once (falling back to omitting `max_completion_tokens` only if no numeric `Limit` is reported), while leaving sliding-window bucket exhaustion (`Rate limit reached` / `Used`) to surface its `Retry-After` error without immediate retry.
+- Propagate the learned `groqMaxCompletionTokens` cap across multi-batch translations and replays in `background.js`.
+- Extended `test-openai-compatible.mjs` and `test-translate-retry.mjs` to cover uncapped Qwen OTPM Limit 1000 clamping, multi-batch propagation, persistent 429 single-retry bounds, and `Used` bucket non-retry.
+- Build bumped to 1.10.196.
+
 ## Preserve form context, image budget, attachment cleanup, and URL PII redaction (v1.10.195)
 
 - Preserve trailing `VISIBLE FORM FIELDS` when per-model page context limits (such as Groq's 24k cap) truncate long pages.

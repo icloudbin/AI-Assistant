@@ -84,9 +84,11 @@ export function truncatePageContextText(text, maxChars) {
 // models (named by Groq's own 400 for a larger value, then confirmed accepted
 // by a real request). Qwen 3.8 27B deliberately declares NO cap: this key's
 // free tier enforces an output-tokens-per-minute admission limit of 1000 for
-// that preview model and REJECTS (HTTP 429 OTPM) every request that declares
-// more, while without the parameter the default 2048 goes through. Revisit
-// only for a key known to allow more.
+// that preview model and REJECTS (HTTP 429 OTPM) requests whose declared or
+// estimated expected output exceeds 1000 (e.g. Requested 1916 when uncapped).
+// Leaving it unset avoids artificially capping Dev Tier keys, while streamGroq
+// dynamically clamps max_completion_tokens to the advertised OTPM Limit when
+// an admission 429 occurs.
 export const DEFAULT_MAX_PAGE_CHARS = MAX_PAGE_CONTEXT_CHARS;
 export const MODELS = [
   { id: "deepseek-flash", label: "DeepSeek V4.1 Flash", provider: "deepseek", apiModel: "deepseek-flash", thinking: "enabled", maxPageChars: MAX_PAGE_CONTEXT_CHARS },

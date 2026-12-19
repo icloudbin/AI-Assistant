@@ -792,11 +792,13 @@ assert.equal(openAICompatibleStreamError({ error: { code: 500 } }), '{"code":500
   assert.equal(classifyProviderFailure("The selected model is currently unavailable - the provider may have retired it."), null, "already-actionable unavailable text gets no extra hint");
 }
 
-// ---------- streamGroq: OTPM 429 on a declared cap falls back ONCE, uncapped ----------
-// A declared max_completion_tokens is itself admission-checked against the
-// account's OTPM; on an account whose limit is below the catalog cap every
-// request would 429 where the uncapped default passed (probe: qwen, declared
-// 2048 vs OTPM 1000; uncapped, the same request ran to 2048 real tokens).
+// ---------- streamGroq: OTPM 429 admission refusal clamps to Limit (or omits cap) ONCE ----------
+// Groq's OTPM admission check compares either a declared max_completion_tokens
+// or its own estimated expected output (e.g. 1916 on uncapped qwen3.8-27b)
+// against the account's Limit (e.g. 1000). On an OTPM admission refusal,
+// streamGroq clamps max_completion_tokens to the advertised Limit (or drops
+// the cap if no numeric Limit was given) and retries once, remembering the
+// adjusted cap on `ctx` for subsequent batches.
 {
   const originalFetch = globalThis.fetch;
   const originalChrome = globalThis.chrome;
@@ -807,7 +809,8 @@ assert.equal(openAICompatibleStreamError({ error: { code: 500 } }), '{"code":500
   };
   globalThis.chrome = { storage: { local: { get: async () => ({ groqApiKey: "gsk_test_key" }) } } };
   try {
-    // OTPM 429: exactly one uncapped retry, then success.
+    // 1. Catalog-capped model (gpt-oss-120b) with advertised Limit 30000:
+    //    clamps to 30000 once and carries ctx.groqMaxCompletionTokens forward.
     globalThis.fetch = async (url, init) => {
       calls.push(JSON.parse(init.body));
       if (calls.length === 1) {
@@ -817,15 +820,85 @@ assert.equal(openAICompatibleStreamError({ error: { code: 500 } }), '{"code":500
     };
     const ctx = makeCtx();
     await streamGroq(findKnownModel("groq-gpt-oss-120b"), "question", null, [], [], ctx);
-    assert.equal(calls.length, 2, "OTPM 429 retried exactly once");
+    assert.equal(calls.length, 2, "OTPM 429 with advertised Limit retried exactly once");
     assert.equal(calls[0].max_completion_tokens, 65536, "first attempt declares the catalog cap");
-    assert.equal(calls[1].max_completion_tokens, undefined, "the fallback drops the cap");
-    assert.equal(ctx.groqOmitMaxCompletionTokens, true, "OTPM fallback remembers to omit cap on subsequent batches");
+    assert.equal(calls[1].max_completion_tokens, 30000, "fallback clamps to the advertised Limit");
+    assert.equal(ctx.groqMaxCompletionTokens, 30000, "OTPM fallback remembers the clamped cap on subsequent batches");
     await streamGroq(findKnownModel("groq-gpt-oss-120b"), "batch 2", null, [], [], ctx);
-    assert.equal(calls.length, 3, "subsequent call with same ctx avoids doomed capped attempt");
+    assert.equal(calls.length, 3, "subsequent call with same ctx avoids doomed 65536 attempt");
+    assert.equal(calls[2].max_completion_tokens, 30000, "subsequent call uses clamped cap up front");
+
+    // 2. Catalog-capped model with OTPM 429 that omits a numeric Limit:
+    //    falls back ONCE to omitting max_completion_tokens.
+    calls.length = 0;
+    globalThis.fetch = async (url, init) => {
+      calls.push(JSON.parse(init.body));
+      if (calls.length === 1) {
+        return { ok: false, status: 429, headers: { get: () => "application/json" }, text: async () => '{"error":{"message":"Output tokens per minute (OTPM) exceeded for this request."}}' };
+      }
+      return okSse();
+    };
+    const omitCtx = makeCtx();
+    await streamGroq(findKnownModel("groq-gpt-oss-120b"), "question", null, [], [], omitCtx);
+    assert.equal(calls.length, 2, "OTPM 429 without Limit retried once uncapped");
+    assert.equal(calls[0].max_completion_tokens, 65536);
+    assert.equal(calls[1].max_completion_tokens, undefined, "fallback drops the cap when no numeric Limit is given");
+    assert.equal(omitCtx.groqOmitMaxCompletionTokens, true);
+    await streamGroq(findKnownModel("groq-gpt-oss-120b"), "batch 2", null, [], [], omitCtx);
+    assert.equal(calls.length, 3);
     assert.equal(calls[2].max_completion_tokens, undefined, "subsequent call omits max_completion_tokens up front");
-    // A plain rate-limit 429 (input TPM) does NOT retry - dropping the cap
-    // cannot help, so the error surfaces immediately.
+
+    // 3. Uncapped model (qwen3.8-27b) rejected by Groq's estimated expected
+    //    output (Limit 1000, Requested 1916): retries ONCE with
+    //    max_completion_tokens: 1000 and succeeds.
+    calls.length = 0;
+    globalThis.fetch = async (url, init) => {
+      calls.push(JSON.parse(init.body));
+      if (calls.length === 1) {
+        return { ok: false, status: 429, headers: { get: () => "application/json" }, text: async () => '{"error":{"message":"Request too large for model `qwen/qwen3.8-27b` in organization `org_01m4bpfmjjevm805c86g0kszrk` service tier `on_demand` on output tokens per minute (OTPM): Limit 1000, Requested 1916. The request\'s expected output tokens exceed the enforced limit; reduce max_tokens (or the request\'s expected output) and try again. Need more tokens? Upgrade to Dev Tier today at https://console.groq.com/settings/billing"}}' };
+      }
+      return okSse();
+    };
+    const qwenCtx = makeCtx();
+    await streamGroq(findKnownModel("groq-qwen3.8-27b"), "question", null, [], [], qwenCtx);
+    assert.equal(calls.length, 2, "uncapped qwen OTPM admission 429 retried once with Limit");
+    assert.equal(calls[0].max_completion_tokens, undefined, "first qwen attempt stays uncapped for Dev Tier");
+    assert.equal(calls[1].max_completion_tokens, 1000, "retry clamps max_completion_tokens to advertised Limit 1000");
+    assert.equal(qwenCtx.groqMaxCompletionTokens, 1000, "qwen remembers Limit 1000 on ctx");
+    await streamGroq(findKnownModel("groq-qwen3.8-27b"), "batch 2", null, [], [], qwenCtx);
+    assert.equal(calls.length, 3);
+    assert.equal(calls[2].max_completion_tokens, 1000, "subsequent qwen batch sends Limit 1000 up front");
+
+    // 4. If even the clamped retry gets 429 (e.g. persistent 429), it does NOT
+    //    loop and surfaces the second response's HTTP 429.
+    calls.length = 0;
+    globalThis.fetch = async (url, init) => {
+      calls.push(JSON.parse(init.body));
+      return { ok: false, status: 429, headers: { get: () => "application/json" }, text: async () => '{"error":{"message":"Request too large for model `qwen/qwen3.8-27b` in organization `o` service tier `on_demand` on output tokens per minute (OTPM): Limit 1000, Requested 1916. The request\'s expected output tokens exceed the enforced limit; reduce max_tokens and try again."}}' };
+    };
+    await assert.rejects(
+      () => streamGroq(findKnownModel("groq-qwen3.8-27b"), "question", null, [], [], makeCtx()),
+      /HTTP 429/,
+      "persistent OTPM 429 surfaces after a single clamped retry"
+    );
+    assert.equal(calls.length, 2, "retries at most once per request");
+
+    // 5. Bucket-exhausted OTPM 429 (Rate limit reached ... Used 800) does NOT
+    //    retry immediately - waiting for Retry-After is required.
+    calls.length = 0;
+    globalThis.fetch = async (url, init) => {
+      calls.push(JSON.parse(init.body));
+      return { ok: false, status: 429, headers: { get: (n) => (String(n).toLowerCase() === "retry-after" ? "18" : "application/json") }, text: async () => '{"error":{"message":"Rate limit reached for model `qwen/qwen3.8-27b` in organization `o` service tier `on_demand` on output tokens per minute (OTPM): Limit 1000, Used 800, Requested 500. Please try again in 18s."}}' };
+    };
+    await assert.rejects(
+      () => streamGroq(findKnownModel("groq-qwen3.8-27b"), "question", null, [], [], makeCtx()),
+      (err) => err?.httpStatus === "429" && err?.retryAfterMs === 18000,
+      "bucket-exhausted OTPM 429 is not retried immediately and keeps Retry-After"
+    );
+    assert.equal(calls.length, 1, "no immediate retry for bucket-exhausted OTPM 429");
+
+    // 6. A plain rate-limit 429 (input TPM) does NOT retry - changing the output
+    //    cap cannot help, so the error surfaces immediately.
     calls.length = 0;
     globalThis.fetch = async (url, init) => {
       calls.push(JSON.parse(init.body));
@@ -837,19 +910,6 @@ assert.equal(openAICompatibleStreamError({ error: { code: 500 } }), '{"code":500
       "a plain rate-limit 429 is not retried and keeps its body detail"
     );
     assert.equal(calls.length, 1, "no retry for a non-OTPM 429");
-    // qwen declares no cap, so there is nothing to drop: an OTPM 429 on it is
-    // surfaced as-is (its free tier genuinely cannot serve a larger output).
-    calls.length = 0;
-    globalThis.fetch = async (url, init) => {
-      calls.push(JSON.parse(init.body));
-      return { ok: false, status: 429, headers: { get: () => "application/json" }, text: async () => '{"error":{"message":"Request too large for model `qwen/qwen3.8-27b` in organization `o` service tier `on_demand` on output tokens per minute (OTPM): Limit 1000, Requested 2048. The request\'s expected output tokens exceed the enforced limit; reduce max_tokens and try again."}}' };
-    };
-    await assert.rejects(
-      () => streamGroq(findKnownModel("groq-qwen3.8-27b"), "question", null, [], [], makeCtx()),
-      /HTTP 429/,
-      "a capless model (qwen) is not retried even on an OTPM 429"
-    );
-    assert.equal(calls.length, 1, "no retry when no cap was declared");
   } finally {
     globalThis.fetch = originalFetch;
     if (originalChrome === undefined) delete globalThis.chrome; else globalThis.chrome = originalChrome;
@@ -932,8 +992,7 @@ assert.equal(openAICompatibleStreamError({ error: { code: 500 } }), '{"code":500
       }
     }
 
-    // Groq's two other refusal sites: a model with no declared cap (qwen) and a
-    // non-429 status skip the pre-read path.
+    // Non-OTPM 429 on a capless model (qwen) and non-429 status preserve Retry-After.
     globalThis.fetch = refuse(429, "11");
     let err = await failure(() => streamGroq(findKnownModel("groq-qwen3.8-27b"), "q", null, [], [], makeCtx()));
     assert.equal(err?.retryAfterMs, 11000, "Groq, capless model");
@@ -948,7 +1007,7 @@ assert.equal(openAICompatibleStreamError({ error: { code: 500 } }), '{"code":500
     let call = 0;
     globalThis.fetch = async () => (++call === 1 ? refuse(429, "2", otpm)() : refuse(429, "9")());
     err = await failure(runners.Groq);
-    assert.equal(call, 2, "the OTPM fallback still retries once, uncapped");
+    assert.equal(call, 2, "the OTPM fallback still retries once");
     assert.equal(err?.retryAfterMs, 9000, "Retry-After of the last response");
   } finally {
     globalThis.fetch = originalFetch;
