@@ -342,7 +342,7 @@ await test("S-02: no source file parses an [ATTACHMENTS] block any more (only th
   for (const f of files) {
     const src = read(f);
     assert.ok(!/\[\\?\/?ATTACHMENTS\\?\]/.test(src.replace(/\/\/.*$/gm, "")), `${f} still mentions the [ATTACHMENTS] delimiter in code`);
-    assert.ok(!/ZIP ENTRY|===== FILE/.test(src), `${f} still writes the old FILE/ZIP ENTRY headers`);
+    assert.ok(!/ZIP CONTENT|===== FILE/.test(src), `${f} still writes the old FILE/ZIP CONTENT headers`);
   }
 });
 
