@@ -195,6 +195,22 @@ const LONE_MSG = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00
   assert.match(blocks[1], /pic\.png/, "image names are listed");
 }
 
+// A ZIP whose text entries were all rejected still carries its extraction report.
+{
+  const reportOnly = normalizeAttachments([{
+    name: "damaged.zip",
+    kind: "zip",
+    note: "unreadable: 1 (bad.txt)",
+    entries: [],
+  }]);
+  assert.equal(reportOnly.length, 1, "a report-only ZIP remains a valid attachment");
+  assert.deepEqual(reportOnly[0].entries, [], "no rejected entry contents are retained");
+  const blocks = attachmentBlocks(reportOnly, "bd-report");
+  assert.equal(blocks.length, 1);
+  assert.match(blocks[0], /Type: ZIP archive \(0 text entries shown\)/);
+  assert.match(blocks[0], /Note from the extension: unreadable: 1/);
+}
+
 // ---------- buildMessages: shape, instructions placement, orphan fold ----------
 const msgs = buildMessages("Q?", { tabId: 1, title: "T", url: "https://t/", text: "page text" }, [
   { role: "user", content: "earlier" },

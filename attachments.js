@@ -94,7 +94,9 @@ export function normalizeAttachments(raw) {
         if (!text.trim()) continue;
         entries.push({ name: sanitizeAttachmentName(entry.name), text });
       }
-      if (!entries.length) continue;
+      // Keep report-only ZIP attachments when every text entry was rejected
+      // or ignored. The extension's note is still useful to the model and user.
+      if (!entries.length && !note) continue;
       out.push({ name, kind: "zip", ...(note ? { note } : {}), entries, ...condensed });
     }
   }

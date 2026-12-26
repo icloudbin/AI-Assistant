@@ -1,0 +1,53 @@
+name: Chrome Web Store Package
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/chrome-web-store-package.yml
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Build Chrome Web Store ZIP
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Validate extension
+        run: node scripts/check-package.mjs
+      - name: Create upload package
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(node -p "require('./manifest.json').version")"
+          PACKAGE="AI-Assistant-v${VERSION}-chrome-web-store.zip"
+          git ls-files -z | while IFS= read -r -d '' file; do
+            case "$file" in
+              .github/*|scripts/*|*.md|.gitignore|.gitattributes|LICENSE|LICENSE.*)
+                continue
+                ;;
+            esac
+            printf '%s\n' "$file"
+          done | zip -X -q "$PACKAGE" -@
+          test -s "$PACKAGE"
+          unzip -t "$PACKAGE"
+          echo "PACKAGE=$PACKAGE" >> "$GITHUB_ENV"
+          echo "Package: $PACKAGE"
+          unzip -Z1 "$PACKAGE" | sort
+      - name: Upload Chrome Web Store package
+        uses: actions/upload-artifact@v4
+        with:
+          name: chrome-web-store-package
+          path: ${{ env.PACKAGE }}
+          if-no-files-found: error
+          retention-days: 30

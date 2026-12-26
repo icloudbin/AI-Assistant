@@ -1,5 +1,20 @@
 # Changelog
 
+fix/privacy-translation-ci-20261226
+
+## Stabilize Chromium clipboard regression test (v1.10.200)
+
+- Correct the clipboard-image E2E readiness check to distinguish the transient "reading" state from the completed "ready" state.
+- Build bumped to 1.10.200.
+
+## Preserve report-only ZIP attachments and tighten translation regression (v1.10.199)
+
+- Keep a ZIP attachment when every text entry is rejected or ignored, provided extraction produced a useful report; rejected entry contents remain excluded.
+- Avoid using the legacy ZIP ENTRY delimiter in the translation source marker, keeping structured attachment-boundary tests valid.
+- Add a unit test for report-only ZIP attachment normalization and provider rendering.
+- Build bumped to 1.10.199.
+
+
 ## Fix quick-action privacy tests and translate attached text with page content (v1.10.198)
 
 - Correct the side-panel Python regression test and test documentation: Summarize, Translate, and Key Points now follow the Read current page checkbox.

@@ -2674,11 +2674,13 @@ async function processFile(file) {
       }
       const { entries, report } = await extractZipText(file, remaining);
       const note = describeZipReport(report);
-      if (!entries.length) {
-        // Nothing was read. If text files were left out (ignored, too large ...) say so: "no text files" alone would be wrong.
-        const reason = t(currentLang, "attachment_error_noZipText");
-        throw new Error(note ? `${reason} — ${note.items}` : reason);
+      if (!entries.length && !note) {
+        // No readable text entries and no useful extraction report (for example,
+        // an archive containing only binary files): this is not a usable text attachment.
+        throw new Error(t(currentLang, "attachment_error_noZipText"));
       }
+      // A report-only ZIP is still a valid attachment: its note tells the model
+      // why the archive's text entries were not included.
       item.text = "";
       item.entries = entries;
       item.modelNote = note ? note.forModel : "";
@@ -4163,12 +4165,15 @@ async function runQuickPageAction(apiPromptKey, displayPromptKey, factCheck = fa
   // Fact Check may read a highlighted claim only when page reading is enabled.
   // With the checkbox off, its sole textual input is the question box.
   const isReadingAttachment = attachments.some((a) => a.status === "reading");
-  let factCheckSelectedText = factCheck && includeCurrentPage && !factCheckImageMode && !isReadingAttachment
-    ? await getActivePageSelection()
-    : "";
+  let factCheckSelectedText = "";
+  if (factCheck && !factCheckImageMode && !isReadingAttachment) {
+    factCheckSelectedText = includeCurrentPage
+      ? await getActivePageSelection()
+      : composerQuestion;
+  }
   // If the user turns page reading off while the selection request is in
   // flight, discard that result before constructing the AI request.
-  if (!pageReadingEnabled) factCheckSelectedText = "";
+  if (includeCurrentPage && !pageReadingEnabled) factCheckSelectedText = "";
   await handleSubmit(
     null,
     apiPrompt,

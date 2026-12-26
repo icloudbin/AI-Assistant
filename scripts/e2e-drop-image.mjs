@@ -213,7 +213,7 @@ try {
       for (let i = 0; i < 100; i++) {
         await new Promise((resolve) => setTimeout(resolve, 50));
         const state = document.querySelector(".attachment-state");
-        if (state && !/read/i.test(state.textContent)) break;
+        if (state && !/reading/i.test(state.textContent)) break;
       }
       return {
         prevented: event.defaultPrevented && dispatchResult === false,
@@ -230,7 +230,7 @@ try {
     assert.equal(result.chips.length, 1, JSON.stringify(result));
     assert.equal(result.chips[0].name, "screenshot.png", JSON.stringify(result));
     assert.equal(result.chips[0].error, false, JSON.stringify(result));
-    assert.doesNotMatch(result.chips[0].state, /read/i, "the pasted image should finish processing");
+    assert.doesNotMatch(result.chips[0].state, /reading/i, "the pasted image should finish processing");
   });
 
   await test("oversized data:image drop is rejected before base64 decoding (#22)", async () => {
