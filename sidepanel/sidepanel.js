@@ -4165,12 +4165,15 @@ async function runQuickPageAction(apiPromptKey, displayPromptKey, factCheck = fa
   // Fact Check may read a highlighted claim only when page reading is enabled.
   // With the checkbox off, its sole textual input is the question box.
   const isReadingAttachment = attachments.some((a) => a.status === "reading");
-  let factCheckSelectedText = factCheck && includeCurrentPage && !factCheckImageMode && !isReadingAttachment
-    ? await getActivePageSelection()
-    : "";
+  let factCheckSelectedText = "";
+  if (factCheck && !factCheckImageMode && !isReadingAttachment) {
+    factCheckSelectedText = includeCurrentPage
+      ? await getActivePageSelection()
+      : composerQuestion;
+  }
   // If the user turns page reading off while the selection request is in
   // flight, discard that result before constructing the AI request.
-  if (!pageReadingEnabled) factCheckSelectedText = "";
+  if (includeCurrentPage && !pageReadingEnabled) factCheckSelectedText = "";
   await handleSubmit(
     null,
     apiPrompt,
