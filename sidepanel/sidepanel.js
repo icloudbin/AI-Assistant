@@ -2674,11 +2674,13 @@ async function processFile(file) {
       }
       const { entries, report } = await extractZipText(file, remaining);
       const note = describeZipReport(report);
-      if (!entries.length) {
-        // Nothing was read. If text files were left out (ignored, too large ...) say so: "no text files" alone would be wrong.
-        const reason = t(currentLang, "attachment_error_noZipText");
-        throw new Error(note ? `${reason} — ${note.items}` : reason);
+      if (!entries.length && !note) {
+        // No readable text entries and no useful extraction report (for example,
+        // an archive containing only binary files): this is not a usable text attachment.
+        throw new Error(t(currentLang, "attachment_error_noZipText"));
       }
+      // A report-only ZIP is still a valid attachment: its note tells the model
+      // why the archive's text entries were not included.
       item.text = "";
       item.entries = entries;
       item.modelNote = note ? note.forModel : "";
@@ -3416,7 +3418,7 @@ function buildTranslationAttachmentBlocks(items) {
     } else if (item?.kind === "zip" && Array.isArray(item.entries)) {
       for (const entry of item.entries) {
         if (typeof entry?.text === "string" && entry.text.trim()) {
-          blocks.push(`===== ZIP ENTRY: ${item.name || "unnamed"} / ${entry.name || "unnamed"} =====\n${entry.text}`);
+          blocks.push(`===== ZIP CONTENT: ${item.name || "unnamed"} / ${entry.name || "unnamed"} =====\n${entry.text}`);
         }
       }
     }
