@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    name: Unit tests and package validation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Validate extension package
+        run: node scripts/check-package.mjs
+      - name: Run Node.js regression tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          for file in scripts/test-*.mjs; do
+            case "$file" in
+              scripts/test-chrome-browser.mjs|scripts/test-extension-e2e.mjs)
+                echo "Skipping standalone Chrome/CDP test: $file"
+                continue
+                ;;
+            esac
+            echo "::group::$file"
+            node "$file"
+            echo "::endgroup::"
+          done
+
+  browser:
+    name: Chromium browser regression tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install Playwright for Node.js tests
+        run: npm install --no-save playwright
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Python Playwright
+        run: python -m pip install playwright
+      - name: Reuse Playwright Chromium for Python regression test
+        run: echo "CHROMIUM_PATH=$(node -e 'process.stdout.write(require("playwright").chromium.executablePath())')" >> "$GITHUB_ENV"
+      - name: Run side-panel context regression test
+        run: python scripts/test-sidepanel-context.py
+      - name: Run Playwright end-to-end tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          for file in scripts/e2e-*.mjs; do
+            echo "::group::$file"
+            node "$file"
+            echo "::endgroup::"
+          done
