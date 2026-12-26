@@ -3418,7 +3418,7 @@ function buildTranslationAttachmentBlocks(items) {
     } else if (item?.kind === "zip" && Array.isArray(item.entries)) {
       for (const entry of item.entries) {
         if (typeof entry?.text === "string" && entry.text.trim()) {
-          blocks.push(`===== ZIP CONTENT: ${item.name || "unnamed"} / ${entry.name || "unnamed"} =====\n${entry.text}`);
+          blocks.push(`===== ZIP ENTRY: ${item.name || "unnamed"} / ${entry.name || "unnamed"} =====\n${entry.text}`);
         }
       }
     }
