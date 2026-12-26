@@ -1,5 +1,14 @@
 # Changelog
 
+## Fix quick-action privacy tests and translate attached text with page content (v1.10.198)
+
+- Correct the side-panel Python regression test and test documentation: Summarize, Translate, and Key Points now follow the Read current page checkbox.
+- Translate text and ZIP attachments through the numbered line-translation pipeline. When page reading is enabled, include both the current page and attached text in the same source; do not send the same page or text attachment twice.
+- Preserve user-entered translation instructions when Read current page is enabled.
+- Update the privacy policy effective date and clarify that the checkbox applies to predefined quick actions.
+- Add GitHub Actions for package validation, Node.js regression tests, Python side-panel tests, and Chromium E2E tests.
+- Build bumped to 1.10.198.
+
 ## Privacy hardening, ZIP backup compression, and reliability fixes (v1.10.197)
 
 - Respect **Read current page** when disabled in quick actions (disable forced web research for Explain and preserve attached text/ZIP files in Translate) and strip page-derived history turns from ordinary follow-up questions.
@@ -86,7 +95,6 @@ OpenRouter is no longer a supported provider. Every reference to it is gone from
 
 - OpenRouter retired the pinned `deepseek/deepseek-v4.1-flash-1017:free` route. Every request now fails with HTTP 404 "This model is unavailable for free. The paid version is available now - use this slug instead: deepseek/deepseek-v4.1-flash-1017". The v1.10.187 change only surfaces that provider message verbatim; it did not cause it.
 - Checked against OpenRouter's public catalog (`GET /api/v1/models`, 2026-12-12): 466 models, 11 with a `:free` route, and no DeepSeek model among them. The pinned slug is gone, not temporarily unavailable.
-- The OpenRouter entry now points at `google/gemma-4-31b-it:free` — 262,144-token context, 32,768 output tokens, text and image input, so the slot keeps its vision capability. The dropdown label becomes "OpenRouter: Gemma 4 31B (Free)" and the model id `openrouter-gemma-4-31b-free`.
 - The removed id `openrouter-deepseek-v4.1-flash-1017-free`, plus the older `openrouter-free` and `openrouter-free-auto`, stay in `MODEL_ALIASES` and now resolve to the new slot. Without that alias the removed id would resolve to the DEFAULT model — DeepSeek — and silently re-route a saved OpenRouter conversation to a different vendor.
 - `docs/features.md` no longer lists the OpenRouter model among the `vision: false` ones; the two Groq GPT-OSS models remain.
 - Tests: `test-models` and `test-chrome-browser` assert the new slug, provider, vision capability, alias resolution for all three legacy ids, and the absence of an output-token cap.
