@@ -1,6 +1,6 @@
 Privacy Policy for AI Assistant
 
-Effective Date: November 7, 2026
+Effective Date: December 26, 2026
 
 AI Assistant ("the Extension") is a browser extension that provides AI assistance for webpages, selected webpage text, and user-provided files. This Privacy Policy explains what information the Extension processes, how it is used, and when it is shared with third-party services.
 
@@ -151,7 +151,7 @@ However, when information is sent to a third-party AI provider, that provider's 
 
 13. User Control
 
-Users can control whether webpage content is included in ordinary AI requests through the Read current page checkbox in the side panel.
+Users can control whether webpage content is included in ordinary AI requests and predefined quick actions (such as Summarize, Translate, Explain, and Key Points) through the Read current page checkbox in the side panel. When the checkbox is off, these operations must not read or transmit the current webpage or its form contents.
 
 Users can also:
 

@@ -1,6 +1,6 @@
 # Side-panel regression test for the "Read current page" checkbox: checked by
 # default, unchecking stops ordinary questions from carrying the page, and quick
-# actions (Summarize, Key Points, ...) ignore the box. Loads the REAL sidepanel.js
+# actions (Summarize, Translate, Key Points, ...) respect the box. Loads the REAL sidepanel.js
 # in Chromium with stubbed chrome.* APIs. (The page-privacy behaviour against a real
 # provider request is covered by scripts/e2e-page-privacy.mjs.)  Needs: pip install playwright (and a Chromium; set
 # CHROMIUM_PATH to use a specific binary).   Run: python3 scripts/test-sidepanel-context.py
@@ -91,21 +91,23 @@ with sync_playwright() as p:
     check("opt-out remembered after reopening the panel", on is False)
     check("and no page is sent", a and a[0]["includePageContext"] is False and a[0]["pageContext"] is None)
 
-    # 3. quick actions ignore the box: unchecked, Summarize and Key Points still send the
-    #    page, and neither changes the user's choice
+    # 3. quick actions respect the box: when unchecked, Summarize, Translate and Key
+    #    Points send no page content and do not change the user's choice
     def t3(page):
         page.uncheck("#includeContextCheckbox"); page.wait_for_timeout(200)
         before=ask(page,"an ordinary question")
         summarize=quick(page,"#quickSummarizeBtn")
         keypoints=quick(page,"#quickKeyPointsBtn")
+        translate=quick(page,"#quickTranslateBtn")
         still_off=page.is_checked("#includeContextCheckbox")
         saved=page.evaluate("window.__store.includeCurrentPageContext")
         after=ask(page,"one more question")
-        return before,summarize,keypoints,still_off,saved,after
-    (before,summarize,keypoints,still_off,saved,after),errs=run(p,t3)
+        return before,summarize,keypoints,translate,still_off,saved,after
+    (before,summarize,keypoints,translate,still_off,saved,after),errs=run(p,t3)
     check("unchecked: an ordinary question carries no page", before and before[0]["includePageContext"] is False and before[0]["pageContext"] is None)
-    check("unchecked: Summarize still sends the page", summarize and summarize[0]["includePageContext"] is True and "PAGE TEXT" in json.dumps(summarize[0]["pageContext"]), json.dumps(summarize)[:300])
-    check("unchecked: Key Points still sends the page", keypoints and keypoints[0]["includePageContext"] is True and "PAGE TEXT" in json.dumps(keypoints[0]["pageContext"]), json.dumps(keypoints)[:300])
+    check("unchecked: Summarize sends no page", summarize and summarize[0]["includePageContext"] is False and summarize[0]["pageContext"] is None, json.dumps(summarize)[:300])
+    check("unchecked: Key Points sends no page", keypoints and keypoints[0]["includePageContext"] is False and keypoints[0]["pageContext"] is None, json.dumps(keypoints)[:300])
+    check("unchecked: Translate sends no page", translate and translate[0]["includePageContext"] is False and translate[0]["pageContext"] is None and translate[0].get("translateMode") is True, json.dumps(translate)[:300])
     check("quick actions leave the box unchecked and the stored choice alone", still_off is False and saved is False, f"checked={still_off} saved={saved}")
     check("after quick actions an ordinary question carries no page again", after and after[0]["includePageContext"] is False and after[0]["pageContext"] is None)
     check("no page errors (quick actions)", not errs, str(errs))
