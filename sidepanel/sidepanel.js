@@ -3408,6 +3408,22 @@ function gatePageSend(_kind, forcedIncludePageContext) {
   return pageReadingEnabled;
 }
 
+function buildTranslationAttachmentBlocks(items) {
+  const blocks = [];
+  for (const item of Array.isArray(items) ? items : []) {
+    if (item?.kind === "text" && typeof item.text === "string" && item.text.trim()) {
+      blocks.push(`===== ATTACHMENT: ${item.name || "unnamed"} =====\n${item.text}`);
+    } else if (item?.kind === "zip" && Array.isArray(item.entries)) {
+      for (const entry of item.entries) {
+        if (typeof entry?.text === "string" && entry.text.trim()) {
+          blocks.push(`===== ZIP ENTRY: ${item.name || "unnamed"} / ${entry.name || "unnamed"} =====\n${entry.text}`);
+        }
+      }
+    }
+  }
+  return blocks;
+}
+
 async function handleSubmit(e, forcedQuestion = null, forcedIncludePageContext = null, forcedDisplayQuestion = null, factCheck = false, factCheckSelectedText = "", noWebResearch = false, includePageImages = false, forceWebResearch = false, translateMode = false, translateSource = null, translateSourceFormat = "text", translateSourceTruncated = false, translateTarget = null, isolateHistory = false) {
   e?.preventDefault?.();
   const question = forcedQuestion !== null ? String(forcedQuestion).trim() : questionInput.value.trim();
@@ -3538,6 +3554,7 @@ async function handleSubmit(e, forcedQuestion = null, forcedIncludePageContext =
     // ("HTTP 400 Too many images provided. This model supports up to 3
     // images": a dropped image + a visual-heavy page + the screenshot).
     const userImageCount = readyAttachments.filter((a) => a.kind === "image" && a.dataUrl).length;
+    let translationSourceIncludesAttachments = false;
     // Dropped image(s) + the Translate quick action with no selection: the
     // image is the translation source. The page is not the source (the user
     // did not ask to translate the page), and the numbered-lines protocol has
@@ -3646,6 +3663,20 @@ async function handleSubmit(e, forcedQuestion = null, forcedIncludePageContext =
     }
 
     const pageContextValid = !!pageContext && !pageContext.captureFailed;
+    if (translateMode === true) {
+      const attachmentBlocks = buildTranslationAttachmentBlocks(readyAttachments);
+      if (attachmentBlocks.length) {
+        const primarySource = typeof translateSource === "string" && translateSource.trim()
+          ? `===== SELECTED TEXT =====\n${translateSource}`
+          : pageContextValid && typeof pageContext.text === "string" && pageContext.text.trim()
+            ? `===== CURRENT PAGE =====\n${pageContext.text}`
+            : "";
+        translateSource = [primarySource, ...attachmentBlocks].filter(Boolean).join("\n\n");
+        if (pageContextValid && pageContext.format === "markdown") translateSourceFormat = "markdown";
+        translateSourceTruncated = translateSourceTruncated || pageContext?.truncated === true;
+        translationSourceIncludesAttachments = true;
+      }
+    }
     // The translation title's source excerpt: for a selection translation the
     // highlighted text is known right away; for a whole-page translation it is
     // the article captured above. Extends the placeholder label to
@@ -3677,7 +3708,7 @@ async function handleSubmit(e, forcedQuestion = null, forcedIncludePageContext =
     // themselves are unaffected.
     // (`attachPageVisuals` was worked out before the page question, which says
     // when a screenshot would go too.)
-    if (attachPageVisuals && sendPage && pageContextValid && !userImageCount) {
+    if (attachPageVisuals && sendPage && pageContextValid && !userImageCount && translateMode !== true) {
       const pageImages = await fetchPageImages(pageContext.imageUrls, pageContext.tabId);
       automaticPageImages = pageImages.images;
       pageImagesSkipped = pageImages.skipped;
@@ -3688,7 +3719,7 @@ async function handleSubmit(e, forcedQuestion = null, forcedIncludePageContext =
         pageImagesSkipped = 0;
       }
     }
-    if (attachPageVisuals && sendPage && !userImageCount) {
+    if (attachPageVisuals && sendPage && !userImageCount && translateMode !== true) {
       // Capture a visible-page image in addition to individually fetched <img>
       // elements. This also covers pages whose text extraction failed but whose
       // visible content is an image or canvas - but only of the tab the user
@@ -3783,6 +3814,11 @@ function stripPageDerivedHistory(messages) {
     // Markdown sources are shown rendered (headings, lists, tables, links);
     // plain sources keep their exact whitespace.
     pendingPlainReply = translateMode === true && !(translateSource ? translateSourceFormat === "markdown" : pageContextValid && pageContext.format === "markdown");
+    const attachmentsForRequest = translateMode === true && translationSourceIncludesAttachments
+      ? attachmentList.filter((item) => item.kind === "image")
+      : attachmentList;
+    const pageIncludedSeparately = sendPage && !imageOnlyQuickAction
+      && !(translateMode === true && typeof translateSource === "string" && translateSource.trim());
     const askMessage = {
       type: "ASK",
       payload: {
@@ -3790,15 +3826,15 @@ function stripPageDerivedHistory(messages) {
         question: questionForApi,
         // Attached files, structured (see attachments.js); background.js builds
         // the untrusted ATTACHMENT blocks from them.
-        attachments: attachmentList,
+        attachments: attachmentsForRequest,
         // Defense in depth: the background worker also receives an explicit
         // flag so an unchecked "Read current page" can never be interpreted as
         // a request to use/send page content, even if pageContext were ever
         // non-null here by mistake. This is independent of attached images
         // (below), which are unrelated to this toggle and always sent when
         // present.
-        includePageContext: sendPage && !imageOnlyQuickAction,
-        pageContext: sendPage && !imageOnlyQuickAction ? pageContext : null,
+        includePageContext: pageIncludedSeparately,
+        pageContext: pageIncludedSeparately ? pageContext : null,
         // Only turns from the current page-context epoch. The UI history keeps
         // everything, but a previous page's assistant answers must not return
         // on the next follow-up after a page change. Fact Check and Translate
@@ -4119,6 +4155,9 @@ async function runQuickPageAction(apiPromptKey, displayPromptKey, factCheck = fa
     displayPrompt = composerQuestion
       ? `${t(lang, buttonKey)}\n\n${composerQuestion}`
       : t(lang, buttonKey);
+  } else if (composerQuestion) {
+    apiPrompt += `\n\n[USER INSTRUCTION]\n${composerQuestion}`;
+    displayPrompt = `${t(lang, displayPromptKey.replace(/_prompt$/, "_button"))}\n\n${composerQuestion}`;
   }
 
   // Fact Check may read a highlighted claim only when page reading is enabled.

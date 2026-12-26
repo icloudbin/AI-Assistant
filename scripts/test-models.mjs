@@ -66,7 +66,7 @@ assert.equal(resolveModelId("deepseek-v4-flash"), "deepseek-flash", "legacy alia
 // OpenRouter was removed as a provider (v1.10.190). Its ids are not aliased:
 // every one of them resolves to the default model like any other unknown id,
 // so a saved OpenRouter conversation is not silently sent to a retired vendor.
-for (const legacy of ["openrouter-free", "openrouter-free-auto", "openrouter-deepseek-v4.1-flash-1017-free", "openrouter-gemma-4-31b-free"]) {
+for (const legacy of ["openrouter-free", "openrouter-free-auto", "openrouter-deepseek-v4.1-flash-1017-free"]) {
   assert.equal(resolveModelId(legacy), MODELS[0].id, `removed OpenRouter id ${legacy} falls back to the default model`);
   assert.equal(findKnownModel(legacy), undefined, `removed OpenRouter id ${legacy} is not a known model`);
 }

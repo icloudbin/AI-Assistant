@@ -933,6 +933,25 @@ try {
     });
   });
 
+  await test("Translate with Read current page enabled includes both page text and attached text files", async () => {
+    await scenario({ seed: { [PAGE_READING_KEY]: true }, web: HOSTS.plain }, async ({ panel }) => {
+      await panel.setInputFiles("#fileInput", {
+        name: "notes.txt",
+        mimeType: "text/plain",
+        buffer: Buffer.from("ATTACHMENT_SOURCE_LINE_1\nATTACHMENT_SOURCE_LINE_2"),
+      });
+      await waitFor(async () => (await panel.$$eval("#attachmentList .attachment-state", (els) => els.map((e) => e.textContent))).some((v) => /ready/i.test(v)), "the text file to be ready");
+      await panel.fill("#questionInput", "Translate into formal style");
+      const before = provider.requests.length;
+      await quickAction(panel, "#quickTranslateBtn");
+      const raw = provider.requests.slice(before).join("\n");
+      assert.ok(raw.includes(PAGE_MARKER), "Translate omitted the current page from the numbered source");
+      assert.ok(raw.includes("ATTACHMENT_SOURCE_LINE_1"), "Translate omitted the attached text file from the numbered source");
+      assert.ok(raw.includes("Translate into formal style"), "Translate omitted the user's instruction");
+      assert.ok(!raw.includes('"kind":"text"'), "the text attachment was sent twice instead of being moved into the numbered source");
+    });
+  });
+
   await test("unchecking Read current page strips page-derived history turns from subsequent ordinary questions (#18)", async () => {
     await scenario({ seed: { [PAGE_READING_KEY]: false }, web: HOSTS.plain }, async ({ panel }) => {
       await send(panel, "OFFLINE_HISTORY_TURN_Q1");
