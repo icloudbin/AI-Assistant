@@ -940,7 +940,7 @@ try {
         mimeType: "text/plain",
         buffer: Buffer.from("ATTACHMENT_SOURCE_LINE_1\nATTACHMENT_SOURCE_LINE_2"),
       });
-      await waitFor(async () => (await panel.$eval("#attachmentList .attachment-state", (els) => els.map((e) => e.textContent))).some((v) => /ready/i.test(v)), "the text file to be ready");
+      await waitFor(async () => (await panel.$$eval("#attachmentList .attachment-state", (els) => els.map((e) => e.textContent))).some((v) => /ready/i.test(v)), "the text file to be ready");
       await panel.fill("#questionInput", "Translate into formal style");
       const before = provider.requests.length;
       await quickAction(panel, "#quickTranslateBtn");
