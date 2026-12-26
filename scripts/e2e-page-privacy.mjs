@@ -564,9 +564,11 @@ try {
       // Fact Check must not read the page selection when the checkbox is off.
       await panel.fill("#questionInput", "USERCLAIMMARK: this user-supplied claim should be checked.");
       before = provider.requests.length;
+      const beforeFactCheckQueries = tavily.queries.length;
       await quickAction(panel, "#quickFactCheckBtn");
       made = provider.requests.slice(before).join("\n");
       assert.ok(made.includes("USERCLAIMMARK"), "Fact Check ignored the question-box claim");
+      assert.ok(tavily.queries.slice(beforeFactCheckQueries).some((query) => query.includes("USERCLAIMMARK")), "Fact Check did not search the user's claim");
       assert.ok(!made.includes(PAGE_MARKER), "Fact Check sent the current page while the box was unchecked");
       assert.ok(!made.includes("PAGESELECTIONMARK"), "Fact Check read the active page selection while the box was unchecked");
       assert.ok(!made.includes("HISTORYMARK"), "Fact Check replayed earlier conversation history");
