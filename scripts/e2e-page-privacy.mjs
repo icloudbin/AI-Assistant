@@ -910,6 +910,71 @@ try {
     });
   });
 
+  await test("Explain with Read current page unchecked does not trigger Tavily, and Translate with a text file keeps the attachment", async () => {
+    await scenario({ seed: { [PAGE_READING_KEY]: false, tavilyApiKey: "tvly-test" }, web: HOSTS.plain }, async ({ panel }) => {
+      await panel.fill("#questionInput", "EXPLAIN_NO_TAVILY What does this concept mean?");
+      const beforeQueries = tavily.queries.length;
+      await quickAction(panel, "#quickExplainBtn");
+      assert.equal(tavily.queries.length, beforeQueries, "Explain with Read current page off must not force a Tavily lookup");
+
+      await panel.setInputFiles("#fileInput", {
+        name: "notes.txt",
+        mimeType: "text/plain",
+        buffer: Buffer.from("ATTACHMENT_SOURCE_LINE_1\nATTACHMENT_SOURCE_LINE_2"),
+      });
+      await waitFor(async () => (await panel.$$eval("#attachmentList .attachment-state", (els) => els.map((e) => e.textContent))).some((v) => /ready/i.test(v)), "the text file to be ready");
+      await panel.fill("#questionInput", "Translate into formal style");
+      const before = provider.requests.length;
+      await quickAction(panel, "#quickTranslateBtn");
+      const raw = provider.requests.slice(before).join("\n");
+      assert.ok(raw.includes("ATTACHMENT_SOURCE_LINE_1"), "Translate dropped/ignored the attached text file");
+      assert.ok(raw.includes("Translate into formal style"), "Translate dropped the instruction text");
+      assert.ok(!raw.includes("[1] Translate into formal style"), "Translate wrongly treated the instruction as numbered translateSource");
+    });
+  });
+
+  await test("unchecking Read current page strips page-derived history turns from subsequent ordinary questions (#18)", async () => {
+    await scenario({ seed: { [PAGE_READING_KEY]: false }, web: HOSTS.plain }, async ({ panel }) => {
+      await send(panel, "OFFLINE_HISTORY_TURN_Q1");
+      await panel.check(CHECKBOX);
+      await waitBar(panel, `${PAGE_MARKER} Title`);
+      await send(panel, "PAGE_HISTORY_TURN_Q2");
+      assert.ok(carries(PAGE_MARKER), "Turn 2 with checkbox on should include page");
+
+      await panel.uncheck(CHECKBOX);
+      await waitFor(async () => (await storedChoice()) === false, "unchecked state saved");
+      await send(panel, "FOLLOWUP_NO_PAGE_Q3");
+      const lastRaw = provider.requests.at(-1) || "";
+      assert.ok(lastRaw.includes("OFFLINE_HISTORY_TURN_Q1"), "non-page history turn should still be kept");
+      assert.ok(!lastRaw.includes("PAGE_HISTORY_TURN_Q2"), "page-derived user turn leaked after unchecking Read current page");
+      assert.ok(!lastRaw.includes(PAGE_MARKER), "page marker leaked in history after unchecking Read current page");
+    });
+  });
+
+  await test("voice input stops auto-restarting with bounded backoff when recognition ends immediately (#21)", async () => {
+    await scenario({ speech: true, seed: { includeCurrentPageContext: false, micCloudNoticeAcknowledged: true } }, async ({ panel }) => {
+      await panel.evaluate(() => {
+        const proto = window.SpeechRecognition.prototype;
+        const origStart = proto.start;
+        proto.start = function () {
+          origStart.call(this);
+          setTimeout(() => this.onend && this.onend(), 10);
+        };
+      });
+      await panel.click("#micBtn");
+      await waitFor(
+        () => panel.evaluate(() => {
+          const st = document.getElementById("micStatus");
+          return st && !st.hidden && st.classList.contains("error");
+        }),
+        "mic error status after bounded auto-restart limit",
+        10000
+      );
+      const starts = await panel.evaluate(() => window.__recognitionStarts || 0);
+      assert.equal(starts, 4, `expected 1 initial start + 3 auto-restarts, got ${starts}`);
+    });
+  });
+
   assert.deepEqual(pageErrors, [], `uncaught errors in the pages: ${pageErrors.join(" | ")}`);
 } finally {
   await context.close();

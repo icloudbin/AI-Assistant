@@ -772,32 +772,57 @@ function foldFullWidth(text) {
 // not stop the valid one from being read.
 const PCT_URL_CANDIDATE_RE = /(?:https?:\/\/|mailto:)(?:[^\s()<>[\]]|\([^\s()<>[\]]*\))+/gi;
 const PCT_RUN_RE = /(?:%[0-9A-Fa-f]{2})+/g;
-const PCT_WS_RE = /%(?:0[9aAdD]|20)/;
-const URL_QUERY_SECRET_RE = /([?&](?:[\w-]*?(?:api[_-]?key|token|sig|signature|secret|password|pwd|credential)|key|auth)=)([^&#\[\]\s]+)/gi;
+// Percent-encoded whitespace or query/fragment delimiters inside a query secret
+// value would split or truncate the secret after decoding.
+const PCT_PRE_REDACT_RE = /%(?:0[9aAdD]|20|23|26|3[bB])/;
+const URL_QUERY_PARAM_RE = /([?&])([^=&#\[\]\s]+)=([^&#\[\]\s]+)/g;
+const SECRET_PARAM_NAME_RE = /^(?:[\w-]*?(?:api[_-]?key|token|sig|signature|secret|password|pwd|credential)|key|auth)$/i;
 function decodePercentRuns(url) {
   return url.replace(PCT_RUN_RE, (run) => {
     try { return decodeURIComponent(run); } catch { return run; }
   });
 }
+function preRedactPercentQuerySecrets(url, session) {
+  return url.replace(URL_QUERY_PARAM_RE, (m, sep, rawKey, rawVal) => {
+    if (!PCT_PRE_REDACT_RE.test(rawVal)) return m;
+    if (rawVal.includes("[") && /\[[A-Z_]+#\d+\]/.test(rawVal)) return m;
+    const decodedKey = rawKey.includes("%") ? decodePercentRuns(rawKey) : rawKey;
+    if (!SECRET_PARAM_NAME_RE.test(decodedKey)) return m;
+    const rep = `${sep}${rawKey}=[SECRET]`;
+    return session ? numberPlaceholder(m, rep, session) : rep;
+  });
+}
 function redactPercentEncodedUrls(text, session) {
   return text.replace(PCT_URL_CANDIDATE_RE, (url) => {
-    // Only pre-redact query secrets that contain percent-encoded whitespace
-    // (which would split the value at the space after decoding); other
-    // parameters (e.g. ?name=John%20Smith) must decode first so multi-word
-    // rules match the whole value.
-    const preRedacted = url.replace(URL_QUERY_SECRET_RE, (m, head, val) => {
-      if (!PCT_WS_RE.test(val)) return m;
-      const rep = `${head}[SECRET]`;
-      return session ? numberPlaceholder(m, rep, session) : rep;
-    });
+    // Pre-redact query secrets whose value contains percent-encoded whitespace
+    // or delimiters (& # ;), including when the parameter name itself is
+    // percent-encoded (e.g. %74oken=...). Other parameters (e.g.
+    // ?name=John%20Smith) decode first so multi-word rules match whole values.
+    const preRedacted = preRedactPercentQuerySecrets(url, session);
     if (!preRedacted.includes("%")) return preRedacted;
     const decoded = decodePercentRuns(preRedacted);
     if (decoded === preRedacted) return preRedacted;
-    const redacted = redactSensitive(decoded, session, 1);
-    if (redacted === decoded) return preRedacted;
-    // Keep spaces/whitespace re-encoded in unredacted URL segments so a path
-    // like /my%20page inside a Markdown link keeps valid link syntax.
-    return redacted.replace(/\s/g, (ch) => encodeURIComponent(ch));
+    let current = redactSensitive(decoded, session, 1);
+    const changedPass1 = current !== decoded;
+    // Check one more decode layer for double-encoded PII (e.g. %2540 -> %40 -> @)
+    // whether or not pass 1 already redacted another part of the URL.
+    if (/%[0-9A-Fa-f]{2}/.test(current)) {
+      const preDecoded = preRedactPercentQuerySecrets(current, session);
+      const decodedTwice = decodePercentRuns(preDecoded);
+      const redactedTwice = redactSensitive(decodedTwice, session, 1);
+      if (redactedTwice !== preDecoded && redactedTwice !== current) {
+        return redactedTwice.replace(/\s/g, (ch) => encodeURIComponent(ch));
+      }
+      if (preDecoded !== current) {
+        return preDecoded.replace(/\s/g, (ch) => encodeURIComponent(ch));
+      }
+    }
+    if (changedPass1) {
+      // Keep spaces/whitespace re-encoded in unredacted URL segments so a path
+      // like /my%20page inside a Markdown link keeps valid link syntax.
+      return current.replace(/\s/g, (ch) => encodeURIComponent(ch));
+    }
+    return preRedacted;
   });
 }
 

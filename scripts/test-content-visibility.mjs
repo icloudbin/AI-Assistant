@@ -2,6 +2,7 @@
 // Unit tests for content.js isDefinitelyHidden visibility pruning (#11).
 // Run:  node scripts/test-content-visibility.mjs
 import assert from "node:assert/strict";
+import fs from "node:fs";
 
 const isDefinitelyHidden = (el) => {
   if (el.hasAttribute?.('hidden') || el.style?.display === 'none') return true;
@@ -73,5 +74,17 @@ assert.equal(
   "normal element with geometry is not hidden"
 );
 
-console.log("OK: content-visibility — [hidden] attribute, display:none, checkVisibility, offsetParent fallback & fixed position protection.");
+// 8. content.js form-field extraction guards (#9)
+{
+  const contentSrc = fs.readFileSync(new URL("../content.js", import.meta.url), "utf8");
+  assert.match(contentSrc, /sensitiveAutocompleteTokens/, "tokenizes autocomplete attribute instead of exact match");
+  assert.match(contentSrc, /cc-number/, "excludes credit-card number fields");
+  assert.match(contentSrc, /cc-exp/, "excludes credit-card expiration fields");
+  assert.match(contentSrc, /\[contenteditable=''\]/, "supports empty-value contenteditable");
+  assert.match(contentSrc, /\[contenteditable='plaintext-only'\]/, "supports plaintext-only contenteditable");
+  assert.match(contentSrc, /el\.shadowRoot.*collectControls/s, "collects controls inside open shadow roots");
+  assert.match(contentSrc, /return withPageImages\(\{\s*source:\s*imageUrls\.length/, "image/form-only fallback goes through withPageImages()");
+}
+
+console.log("OK: content-visibility — [hidden] attribute, display:none, checkVisibility, offsetParent fallback, fixed position & form-field guards.");
 process.exit(0);

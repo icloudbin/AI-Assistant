@@ -25,7 +25,7 @@ export const PROVIDER_NAMES = { apiKey: "DeepSeek", groqApiKey: "Groq", tavilyAp
 // key -> how the CURRENT stored value reads when it is absent, and whether
 // "on" is the safe direction. A stored `false` / `true` is explicit; the
 // defaults are the ones the rest of the extension uses (the privacy filter
-// defaults to ON, screenshots and automatic web research to OFF).
+// defaults to ON, screenshots to OFF, and automatic web research to ON).
 const PROTECTION_SWITCHES = {
   [PII_FILTER_STORAGE_KEY]: { isOn: (v) => v !== false, onIsProtective: true },
   [PAGE_VISUALS_STORAGE_KEY]: { isOn: (v) => v === true, onIsProtective: false },

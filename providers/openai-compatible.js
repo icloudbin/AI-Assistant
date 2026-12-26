@@ -713,7 +713,9 @@ async function readSse(resp, extractDelta, ctx, extractError = null) {
   // or reasoning that consumed the whole budget) is a failure, not an answer:
   // saving an empty assistant turn breaks later requests, because providers
   // reject empty assistant messages in the history.
-  if (!emitted) throw new Error(t(ctx.lang, "bg_error_emptyResponse"));
+  if (!emitted) {
+    throw new Error(t(ctx.lang, ctx.truncatedByLength ? "bg_error_emptyResponseTruncated" : "bg_error_emptyResponse"));
+  }
   // EOF without [DONE] and without any finish_reason: the connection was cut
   // mid-stream, not ended by the provider. Throwing routes the request through
   // the ERROR path, which keeps the partial reply and shows the user that the

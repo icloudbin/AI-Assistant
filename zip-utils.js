@@ -98,31 +98,49 @@ export async function inflateRawLimited(bytes, maxBytes, unsupportedMessage = "D
   return out;
 }
 
-// Creates a standards-compliant ZIP archive using the "stored" method (no compression).
-export function createZip(entries) {
-  const encoder = new TextEncoder();
+// Compresses raw bytes with Deflate (deflate-raw). Used for history backups
+// so large histories fit comfortably under restore size limits.
+export async function deflateRaw(bytes) {
+  if (typeof CompressionStream === "undefined") return null;
+  const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream("deflate-raw"));
+  const reader = stream.getReader();
+  const chunks = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let pos = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, pos);
+    pos += chunk.length;
+  }
+  return out;
+}
+
+function buildZipBytes(preparedEntries) {
   const localParts = [];
   const centralParts = [];
   let localOffset = 0;
 
-  for (const entry of entries) {
-    const nameBytes = encoder.encode(entry.name);
-    const data = typeof entry.data === "string" ? encoder.encode(entry.data) : entry.data;
-    const crc = crc32(data);
+  for (const { nameBytes, rawLength, payload, method, crc } of preparedEntries) {
     const localHeader = concatBytes(
       new Uint8Array([0x50, 0x4b, 0x03, 0x04]),
       u16le(20),           // version needed to extract
       u16le(0x0800),       // UTF-8 filenames
-      u16le(0),            // stored, no compression
+      u16le(method),
       u16le(0),            // time
       u16le(0x0021),       // date: 1980-01-01 (0 is an invalid DOS date)
       u32le(crc),
-      u32le(data.length),
-      u32le(data.length),
+      u32le(payload.length),
+      u32le(rawLength),
       u16le(nameBytes.length),
       u16le(0),
       nameBytes,
-      data
+      payload
     );
     localParts.push(localHeader);
 
@@ -131,12 +149,12 @@ export function createZip(entries) {
       u16le(20),             // version made by
       u16le(20),             // version needed
       u16le(0x0800),         // UTF-8 filenames
-      u16le(0),              // stored
+      u16le(method),
       u16le(0),              // time
       u16le(0x0021),         // date: 1980-01-01
       u32le(crc),
-      u32le(data.length),
-      u32le(data.length),
+      u32le(payload.length),
+      u32le(rawLength),
       u16le(nameBytes.length),
       u16le(0),
       u16le(0),
@@ -156,12 +174,44 @@ export function createZip(entries) {
     new Uint8Array([0x50, 0x4b, 0x05, 0x06]),
     u16le(0),
     u16le(0),
-    u16le(entries.length),
-    u16le(entries.length),
+    u16le(preparedEntries.length),
+    u16le(preparedEntries.length),
     u32le(centralData.length),
     u32le(localData.length),
     u16le(0)
   );
 
   return concatBytes(localData, centralData, end);
+}
+
+// Creates a standards-compliant ZIP archive using the "stored" method (no compression).
+export function createZip(entries) {
+  const encoder = new TextEncoder();
+  const prepared = entries.map((entry) => {
+    const nameBytes = encoder.encode(entry.name);
+    const data = typeof entry.data === "string" ? encoder.encode(entry.data) : entry.data;
+    return { nameBytes, rawLength: data.length, payload: data, method: 0, crc: crc32(data) };
+  });
+  return buildZipBytes(prepared);
+}
+
+// Creates a standards-compliant ZIP archive using Deflate (method 8) when
+// CompressionStream is available and shrinks the entry, otherwise method 0.
+export async function createCompressedZip(entries) {
+  const encoder = new TextEncoder();
+  const prepared = [];
+  for (const entry of entries) {
+    const nameBytes = encoder.encode(entry.name);
+    const data = typeof entry.data === "string" ? encoder.encode(entry.data) : entry.data;
+    const crc = crc32(data);
+    let method = 0;
+    let payload = data;
+    const compressed = await deflateRaw(data).catch(() => null);
+    if (compressed && compressed.length < data.length) {
+      method = 8;
+      payload = compressed;
+    }
+    prepared.push({ nameBytes, rawLength: data.length, payload, method, crc });
+  }
+  return buildZipBytes(prepared);
 }

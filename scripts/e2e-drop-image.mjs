@@ -233,6 +233,34 @@ try {
     assert.doesNotMatch(result.chips[0].state, /read/i, "the pasted image should finish processing");
   });
 
+  await test("oversized data:image drop is rejected before base64 decoding (#22)", async () => {
+    const out = await page.evaluate(async () => {
+      for (const button of [...document.querySelectorAll(".remove-attachment")]) button.click();
+      const origAtob = window.atob;
+      let atobCalls = 0;
+      window.atob = (...args) => { atobCalls++; return origAtob(...args); };
+      try {
+        // ~12.75 MB decoded (> 12 MB MAX_FILE_BYTES)
+        const hugeDataUrl = `data:image/png;base64,${"A".repeat(17 * 1024 * 1024)}`;
+        const dt = new DataTransfer();
+        dt.setData("text/html", `<img src="${hugeDataUrl}">`);
+        dt.setData("text/plain", hugeDataUrl);
+        document.getElementById("chatForm").dispatchEvent(new DragEvent("drop", { dataTransfer: dt, bubbles: true, cancelable: true }));
+        await new Promise((r) => setTimeout(r, 200));
+        return {
+          atobCalls,
+          chips: document.querySelectorAll(".attachment").length,
+          errors: [...document.querySelectorAll(".bubble.error .bubble-text")].map((e) => e.textContent),
+        };
+      } finally {
+        window.atob = origAtob;
+      }
+    });
+    assert.equal(out.atobCalls, 0, "atob must not decode an oversized data URL");
+    assert.equal(out.chips, 0, "oversized data URL must not add a chip");
+    assert.ok(out.errors.some((e) => /12\s*MB/i.test(e)), `expected 12 MB error, got ${JSON.stringify(out.errors)}`);
+  });
+
   assert.deepEqual(pageErrors, [], `uncaught errors in the panel: ${pageErrors.join(" | ")}`);
 } finally {
   await context.close();

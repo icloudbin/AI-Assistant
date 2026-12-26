@@ -338,12 +338,18 @@ for (const field of ["reasoning_content", "reasoning"]) {
   await assert.rejects(readSse(resp, delta, makeCtx(), openAICompatibleStreamError), /empty response/i);
 }
 
-// ---------- finish_reason length is surfaced on the ctx ----------
+// ---------- finish_reason length with no visible text surfaces output-limit error ----------
 {
   const ctx = makeCtx();
-  const { resp } = sse(['data: {"choices":[{"finish_reason":"length"}]}\n\ndata: [DONE]\n\n']);
-  await assert.rejects(readSse(resp, delta, ctx, openAICompatibleStreamError), /empty response/i);
+  const { resp } = sse(['data: {"choices":[{"delta":{"reasoning_content":"thinking..."}}]}\n\n', 'data: {"choices":[{"finish_reason":"length"}]}\n\ndata: [DONE]\n\n']);
+  await assert.rejects(
+    readSse(resp, extractOpenAIDelta, ctx, openAICompatibleStreamError),
+    /output length limit before producing any visible answer/i
+  );
   assert.equal(ctx.truncatedByLength, true, "finish_reason=length marks ctx.truncatedByLength");
+  for (const lang of ["en", "zh-CN", "zh-TW", "fr", "ja", "es"]) {
+    assert.ok(t(lang, "bg_error_emptyResponseTruncated").length > 0, `bg_error_emptyResponseTruncated exists in ${lang}`);
+  }
 }
 
 // ---------- malformed / non-data lines are skipped ----------

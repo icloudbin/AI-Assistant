@@ -27,7 +27,7 @@ import { withHistoryLock, withMessageIds, isValidMessageId, isValidTimestamp } f
 import { normalizeHistoryGeneration, isHistoryGenerationCurrent } from "../history-generation.js";
 import { nextHistoryGeneration } from "../history-generation.js";
 import { writeHistoryWithQuotaEscalation, cleanForTopic, limitStoredConversationMessages, limitStoredHistoryBytes, normalizeStoredPageContext, repairRestoredDuplicates } from "../sidepanel/history-manager.js";
-import { createZip, readU16LE, readU32LE, findEocdOffset, inflateRawLimited } from "../zip-utils.js";
+import { createCompressedZip, readU16LE, readU32LE, findEocdOffset, inflateRawLimited, crc32 } from "../zip-utils.js";
 import { migrateLegacyMessage, normalizeAttachments } from "../attachments.js";
 import { sanitizePiiMap } from "../privacy/pii-filter.js";
 import { cutAtCodePointBoundary, MAX_CUSTOM_PROMPT_CHARS } from "../models.js";
@@ -368,10 +368,11 @@ function conversationToText(conversation, index) {
 // gigabytes ("zip bomb") and crash the Settings tab. A genuine backup is
 // bounded by the chrome.storage.local quota (~10 MB of history), so these
 // ceilings are far above anything the exporter produces.
-const ZIP_MAX_ENTRY_BYTES = 32 * 1024 * 1024;  // one entry, after decompression
-const ZIP_MAX_TOTAL_BYTES = 64 * 1024 * 1024;  // all entries combined
+const ZIP_MAX_ENTRY_BYTES = 80 * 1024 * 1024;  // one entry, after decompression (accommodates pretty-printed 50 MiB history)
+const ZIP_MAX_TOTAL_BYTES = 160 * 1024 * 1024;  // all entries combined
+const BACKUP_FILE_MAX_BYTES = 120 * 1024 * 1024; // accommodates legacy uncompressed backups up to ~50 MiB history
 
-async function extractZipEntries(bytes) {
+async function extractZipEntries(bytes, { onlyNames = null } = {}) {
   const decoder = new TextDecoder("utf-8", { fatal: false });
   const entries = new Map();
 
@@ -384,12 +385,14 @@ async function extractZipEntries(bytes) {
   const centralSize = readU32LE(bytes, eocd + 12);
   const centralOffset = readU32LE(bytes, eocd + 16);
   if (entryCount > 200) throw new Error(t(currentLang, "zip_error_tooManyEntries"));
-  if (centralOffset + centralSize > bytes.length) throw new Error(t(currentLang, "zip_error_invalidCentralDir"));
+  const centralEnd = centralOffset + centralSize;
+  if (centralOffset > eocd || centralEnd > eocd) throw new Error(t(currentLang, "zip_error_invalidCentralDir"));
 
   let offset = centralOffset;
   let totalBytes = 0;
+  let entriesRead = 0;
   for (let i = 0; i < entryCount; i++) {
-    if (offset + 46 > bytes.length || readU32LE(bytes, offset) !== 0x02014b50) {
+    if (offset + 46 > centralEnd || readU32LE(bytes, offset) !== 0x02014b50) {
       throw new Error(t(currentLang, "zip_error_invalidCentralDirEntry"));
     }
 
@@ -399,6 +402,7 @@ async function extractZipEntries(bytes) {
     // with a clear message instead.
     if (flags & 1) throw new Error(t(currentLang, "zip_error_encrypted"));
     const method = readU16LE(bytes, offset + 10);
+    const expectedCrc = readU32LE(bytes, offset + 16);
     const compressedSize = readU32LE(bytes, offset + 20);
     const uncompressedSize = readU32LE(bytes, offset + 24);
     const nameLength = readU16LE(bytes, offset + 28);
@@ -406,12 +410,19 @@ async function extractZipEntries(bytes) {
     const commentLength = readU16LE(bytes, offset + 32);
     const localOffset = readU32LE(bytes, offset + 42);
     const nameStart = offset + 46;
-    const name = decoder.decode(bytes.slice(nameStart, nameStart + nameLength));
+    const recordEnd = nameStart + nameLength + extraLength + commentLength;
+    if (recordEnd > centralEnd) throw new Error(t(currentLang, "zip_error_invalidCentralDir"));
+    const nameBytes = bytes.subarray(nameStart, nameStart + nameLength);
+    const name = decoder.decode(nameBytes);
 
     // ZIP64 is intentionally rejected rather than silently misreading sizes.
     if (compressedSize === 0xffffffff || uncompressedSize === 0xffffffff || localOffset === 0xffffffff) {
       throw new Error(t(currentLang, "zip_error_zip64Unsupported"));
     }
+
+    offset = recordEnd;
+    entriesRead++;
+    if (onlyNames && !onlyNames.has(name)) continue;
 
     // Enforce the size budget from the central directory before reading any
     // data. The total is a running sum because several entries may point at the
@@ -422,19 +433,45 @@ async function extractZipEntries(bytes) {
     totalBytes += uncompressedSize;
     if (totalBytes > ZIP_MAX_TOTAL_BYTES) throw new Error(t(currentLang, "zip_error_expandedTooLarge"));
 
-    if (localOffset + 30 > bytes.length || readU32LE(bytes, localOffset) !== 0x04034b50) {
+    if (localOffset + 30 > centralOffset || readU32LE(bytes, localOffset) !== 0x04034b50) {
       throw new Error(t(currentLang, "zip_error_invalidLocalHeader"));
     }
+    const localFlags = readU16LE(bytes, localOffset + 6);
+    const localMethod = readU16LE(bytes, localOffset + 8);
+    const localCrc = readU32LE(bytes, localOffset + 14);
+    const localCompressedSize = readU32LE(bytes, localOffset + 18);
+    const localUncompressedSize = readU32LE(bytes, localOffset + 22);
     const localNameLength = readU16LE(bytes, localOffset + 26);
     const localExtraLength = readU16LE(bytes, localOffset + 28);
-    const dataStart = localOffset + 30 + localNameLength + localExtraLength;
+    const localNameStart = localOffset + 30;
+    const localNameEnd = localNameStart + localNameLength;
+    const dataStart = localNameEnd + localExtraLength;
     const dataEnd = dataStart + compressedSize;
-    if (dataStart > bytes.length || dataEnd > bytes.length) throw new Error(t(currentLang, "zip_error_entryExceedsFileSize"));
+    const sameName = localNameLength === nameLength
+      && localNameEnd <= centralOffset
+      && nameBytes.every((byte, idx) => bytes[localNameStart + idx] === byte);
+    const hasDataDescriptor = (flags & 0x08) !== 0;
+    const localMetadataMismatch = localFlags !== flags
+      || localMethod !== method
+      || !sameName
+      || (hasDataDescriptor
+        ? ((localCrc !== 0 && localCrc !== expectedCrc)
+          || (localCompressedSize !== 0 && localCompressedSize !== compressedSize)
+          || (localUncompressedSize !== 0 && localUncompressedSize !== uncompressedSize))
+        : (localCrc !== expectedCrc
+          || localCompressedSize !== compressedSize
+          || localUncompressedSize !== uncompressedSize));
+    if (localMetadataMismatch || dataStart > centralOffset || dataEnd > centralOffset) {
+      throw new Error(t(currentLang, "zip_error_entryExceedsFileSize"));
+    }
 
     // A view, not a copy: entries can be large and may overlap.
     const compressed = bytes.subarray(dataStart, dataEnd);
     let data;
     if (method === 0) {
+      if (compressedSize !== uncompressedSize) {
+        throw new Error(t(currentLang, "zip_error_invalidEntrySize_template", { name }));
+      }
       data = compressed;
     } else if (method === 8) {
       try {
@@ -452,11 +489,20 @@ async function extractZipEntries(bytes) {
       throw new Error(t(currentLang, "zip_error_unsupportedMethod_template", { method }));
     }
 
-    if (data.length !== uncompressedSize) {
+    if (data.length !== uncompressedSize || crc32(data) !== expectedCrc) {
       throw new Error(t(currentLang, "zip_error_invalidEntrySize_template", { name }));
     }
     entries.set(name, decoder.decode(data));
-    offset = nameStart + nameLength + extraLength + commentLength;
+  }
+
+  if (entriesRead !== entryCount) {
+    throw new Error(t(currentLang, "zip_error_invalidCentralDir"));
+  }
+  if (offset !== centralEnd) {
+    const hasDigitalSignature = offset + 6 <= centralEnd
+      && readU32LE(bytes, offset) === 0x05054b50
+      && offset + 6 + readU16LE(bytes, offset + 4) === centralEnd;
+    if (!hasDigitalSignature) throw new Error(t(currentLang, "zip_error_invalidCentralDir"));
   }
 
   return entries;
@@ -464,10 +510,10 @@ async function extractZipEntries(bytes) {
 
 async function readBackupFile(file) {
   if (!file) throw new Error(t(currentLang, "zip_error_noBackupSelected"));
-  if (file.size > 50 * 1024 * 1024) throw new Error(t(currentLang, "zip_error_tooLarge"));
+  if (file.size > BACKUP_FILE_MAX_BYTES) throw new Error(t(currentLang, "zip_error_tooLarge"));
 
   const bytes = new Uint8Array(await file.arrayBuffer());
-  const entries = await extractZipEntries(bytes);
+  const entries = await extractZipEntries(bytes, { onlyNames: new Set(["conversation-history.json"]) });
   const jsonText = entries.get("conversation-history.json");
   if (!jsonText) throw new Error(t(currentLang, "zip_error_notBackup"));
 
@@ -753,7 +799,7 @@ async function backupHistory() {
     }
 
     const entries = makeBackupEntries(conversations);
-    const zipBytes = createZip(entries);
+    const zipBytes = await createCompressedZip(entries);
     const blob = new Blob([zipBytes], { type: "application/zip" });
     const url = URL.createObjectURL(blob);
     const stamp = new Date().toISOString().replace(/[:.]/g, "-");

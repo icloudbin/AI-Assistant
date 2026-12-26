@@ -424,5 +424,73 @@ await test("Groq Qwen OTPM Limit 1000 fallback propagates across translation bat
   }
 });
 
+await test("Groq OTPM: a later batch learning Limit 1000 overrides an earlier groqOmitMaxCompletionTokens state", async () => {
+  const savedKey = store.groqApiKey;
+  store.groqApiKey = "gsk_test_groq";
+  waits.length = 0;
+  const requests = [];
+  let batch1Done = false;
+  let batch2Clamped = false;
+  globalThis.fetch = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    requests.push(body);
+    // Batch 1 starts capped (gpt-oss 65536) and hits OTPM 429 without a numeric Limit -> sets groqOmitMaxCompletionTokens.
+    if (!batch1Done && body.max_completion_tokens === 65536) {
+      return new Response(JSON.stringify({
+        error: { message: "Request too large for model `openai/gpt-oss-120b` on output tokens per minute (OTPM). Reduce max_tokens." },
+      }), { status: 429 });
+    }
+    if (!batch1Done) {
+      batch1Done = true;
+      return sseResponse(answerNumberedLines(body));
+    }
+    // Batch 2 arrives uncapped (due to groqOmitMaxCompletionTokens) and hits OTPM 429 WITH Limit 1000.
+    if (!batch2Clamped && body.max_completion_tokens === undefined) {
+      batch2Clamped = true;
+      return new Response(JSON.stringify({
+        error: { message: "Request too large for model `openai/gpt-oss-120b` on output tokens per minute (OTPM): Limit 1000, Requested 1916. Reduce max_tokens." },
+      }), { status: 429 });
+    }
+    return sseResponse(answerNumberedLines(body));
+  };
+  const posted = [];
+  let onMessage = null;
+  listeners.connect({
+    name: "ai-chat",
+    sender: { id: "testid", url: "chrome-extension://testid/sidepanel/sidepanel.html" },
+    postMessage: (m) => posted.push(m),
+    disconnect() {},
+    onMessage: { addListener: (fn) => { onMessage = fn; } },
+    onDisconnect: noopEvent,
+  });
+  try {
+    await onMessage({
+      type: "ASK",
+      payload: {
+        requestId: "r-otpm-override",
+        question: "Translate to French",
+        pageContext: null,
+        includePageContext: false,
+        history: [],
+        modelId: "groq-gpt-oss-120b",
+        translateMode: true,
+        translateSource: LONG_SOURCE,
+        noWebResearch: true,
+      },
+    });
+    const reply = posted.filter((m) => m.type === "CHUNK").map((m) => m.delta).join("");
+    assert.ok(posted.some((m) => m.type === "DONE"), `expected DONE, got: ${JSON.stringify(posted.find((m) => m.type === "ERROR"))}`);
+    assert.equal(reply, LONG_TRANSLATED);
+    assert.equal(requests[0].max_completion_tokens, 65536, "batch 1 starts with catalog cap");
+    assert.equal(requests[1].max_completion_tokens, undefined, "batch 1 retries uncapped");
+    assert.equal(requests[2].max_completion_tokens, undefined, "batch 2 starts uncapped");
+    for (let i = 3; i < requests.length; i++) {
+      assert.equal(requests[i].max_completion_tokens, 1000, `request ${i + 1} applies learned Limit 1000 instead of staying omitted`);
+    }
+  } finally {
+    if (savedKey === undefined) delete store.groqApiKey; else store.groqApiKey = savedKey;
+  }
+});
+
 console.log(`\n${results.filter(Boolean).length}/${results.length} passed`);
 process.exit(results.every(Boolean) ? 0 : 1);

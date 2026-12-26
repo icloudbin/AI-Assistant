@@ -34,6 +34,18 @@ eq("public page -> localhost", allowed("http://localhost:3000/x", "https://examp
 eq("public page -> 169.254.169.254", allowed("http://169.254.169.254/latest/meta-data", "https://example.com/"), false);
 eq("local page -> different local host", allowed("http://192.168.1.1/a.png", "http://localhost:3000/"), false);
 eq("no page url -> local host blocked", allowed("http://localhost:3000/a.png", ""), false);
+// Special/reserved non-public IPv6 prefixes are blocked.
+for (const u of [
+  "http://[100::1]/a.png",
+  "http://[64:ff9b:1::7f00:1]/a.png",
+  "http://[2001:2::1]/a.png",
+  "http://[2001:10::1]/a.png",
+  "http://[2001:20::1]/a.png",
+  "http://[3fff::1]/a.png",
+  "http://[5f00::1]/a.png",
+]) {
+  eq(`reserved non-public IPv6 blocked: ${u}`, allowed(u), false);
+}
 // Exact trusted image hosts and DNS-free public IP literals are allowed.
 eq("allowlisted Wikimedia host", allowed("https://upload.wikimedia.org/a.png", "https://example.com/"), true);
 eq("allowlisted Unsplash host", allowed("https://images.unsplash.com/photo.jpg", "https://example.com/"), true);

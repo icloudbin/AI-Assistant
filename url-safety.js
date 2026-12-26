@@ -89,8 +89,14 @@ function isNonPublicIPv6(g) {
   if (g[0] === 0x64 && g[1] === 0xff9b && g.slice(2, 6).every((x) => x === 0)) {
     return isNonPublicIPv4(embeddedIPv4(g[6], g[7])); // NAT64 64:ff9b::/96
   }
+  if (g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 1) return true; // local-use NAT64 64:ff9b:1::/48 (RFC 8215)
+  if (g[0] === 0x0100 && zeros(1, 4)) return true; // discard-only 100::/64 (RFC 6666)
   if (g[0] === 0x2002) return isNonPublicIPv4(embeddedIPv4(g[1], g[2])); // 6to4
   if (g[0] === 0x2001 && g[1] === 0) return true; // Teredo
+  if (g[0] === 0x2001 && g[1] === 2 && g[2] === 0) return true; // benchmarking 2001:2::/48 (RFC 5180)
+  if (g[0] === 0x2001 && ((g[1] & 0xfff0) === 0x0010 || (g[1] & 0xfff0) === 0x0020)) return true; // ORCHID / ORCHIDv2
+  if (g[0] === 0x3fff && (g[1] & 0xf000) === 0) return true; // documentation 3fff::/20 (RFC 9637)
+  if (g[0] === 0x5f00) return true; // SRv6 5f00::/16 (RFC 9602)
   if ((g[0] & 0xfe00) === 0xfc00) return true; // unique local fc00::/7
   if ((g[0] & 0xffc0) === 0xfe80) return true; // link-local fe80::/10
   if ((g[0] & 0xffc0) === 0xfec0) return true; // deprecated site-local fec0::/10

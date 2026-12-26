@@ -1152,7 +1152,7 @@ function setStreaming(streaming) {
     micBtn.disabled = streaming;
     micLangBtn.disabled = streaming;
   }
-  if (streaming && isListening) {
+  if (streaming && (isListening || micRestartTimer !== null)) {
     userStoppedMic = true;
     stopMic();
   }
@@ -2856,6 +2856,15 @@ async function attachImageFromUrl(rawUrl) {
       return false;
     }
     try {
+      const estimatedBytes = dataUrlByteLength(url);
+      if (estimatedBytes === 0) {
+        addBubble("error", t(currentLang, "attachment_error_unableToReadImage"));
+        return false;
+      }
+      if (estimatedBytes > MAX_FILE_BYTES) {
+        addBubble("error", t(currentLang, "attachment_error_tooLarge"));
+        return false;
+      }
       const mime = (/^data:([^;,]+)/.exec(url) || [])[1] || "image/png";
       const ext = (mime.split("/")[1] || "png").replace(/^jpeg$/i, "jpg").replace(/[^a-z0-9]/gi, "") || "png";
       const bytes = Uint8Array.from(atob(url.split(",")[1] || ""), (ch) => ch.charCodeAt(0));
@@ -3013,6 +3022,19 @@ let micUserEdited = false;
 let micStatusTimer = null;
 let micLangReady = Promise.resolve();
 
+const MIC_MAX_AUTO_RESTARTS = 3;
+const MIC_AUTO_RESTART_WINDOW_MS = 30000;
+let micAutoRestartCount = 0;
+let micLastAutoRestartAt = 0;
+let micRestartTimer = null;
+
+function clearMicRestartTimer() {
+  if (micRestartTimer !== null) {
+    clearTimeout(micRestartTimer);
+    micRestartTimer = null;
+  }
+}
+
 function currentMicLang() {
   return MIC_LANG_OPTIONS[micLangIndex];
 }
@@ -3099,6 +3121,7 @@ function buildRecognition() {
     // Ignore results from a recognizer that has been replaced (e.g. after
     // switching the voice language while listening).
     if (rec !== recognition) return;
+    micAutoRestartCount = 0;
     const lang = currentMicLang();
     let interim = "";
     let finalDelta = "";
@@ -3159,18 +3182,39 @@ function buildRecognition() {
       return;
     }
     // The engine stopped itself (e.g. a brief-silence timeout) but the user
-    // hasn't clicked off: pick dictation back up automatically.
-    micBaseText = questionInput.value;
-    micFinalText = "";
-    micUserEdited = false;
-    try {
-      rec.start();
-      isListening = true;
-      micBtn.classList.add("active");
-      micBtn.setAttribute("aria-pressed", "true");
-    } catch (err) {
-      console.debug("[AI Assistant] Unable to auto-restart voice input:", err);
+    // hasn't clicked off: pick dictation back up with bounded backoff so a
+    // silently-failing engine cannot spin in a tight restart loop.
+    const now = Date.now();
+    if (now - micLastAutoRestartAt > MIC_AUTO_RESTART_WINDOW_MS) {
+      micAutoRestartCount = 0;
     }
+    if (micAutoRestartCount >= MIC_MAX_AUTO_RESTARTS) {
+      userStoppedMic = true;
+      setMicStatus(t(currentLang, "mic_unableToStart"), true, 6000);
+      updateMicLangUI();
+      return;
+    }
+    micAutoRestartCount++;
+    micLastAutoRestartAt = now;
+    const restartDelayMs = Math.min(2000, 300 * 2 ** (micAutoRestartCount - 1));
+    clearMicRestartTimer();
+    micRestartTimer = setTimeout(() => {
+      micRestartTimer = null;
+      if (rec !== recognition || userStoppedMic || isStreaming) return;
+      micBaseText = questionInput.value;
+      micFinalText = "";
+      micUserEdited = false;
+      try {
+        rec.start();
+        isListening = true;
+        micBtn.classList.add("active");
+        micBtn.setAttribute("aria-pressed", "true");
+      } catch (err) {
+        console.debug("[AI Assistant] Unable to auto-restart voice input:", err);
+        setMicStatus(t(currentLang, "mic_unableToStart"), true, 6000);
+      }
+      updateMicLangUI();
+    }, restartDelayMs);
     updateMicLangUI();
   };
 
@@ -3233,6 +3277,8 @@ async function startMic() {
   micStarting = true;
   userStoppedMic = false;
   micStoppedByError = false;
+  micAutoRestartCount = 0;
+  clearMicRestartTimer();
   try {
     // S-08: the browser sends the audio to its vendor's cloud service (Chrome:
     // Google) and it never passes the privacy filter - say so once, before the
@@ -3284,6 +3330,8 @@ async function startMic() {
 }
 
 function stopMic() {
+  clearMicRestartTimer();
+  micAutoRestartCount = 0;
   isListening = false;
   micBtn.classList.remove("active");
   micBtn.setAttribute("aria-pressed", "false");
@@ -3311,8 +3359,8 @@ if (!SpeechRecognitionCtor) {
   });
 
   micLangBtn.addEventListener("click", async () => {
-    const wasListening = isListening;
-    if (isListening) {
+    const wasListening = isListening || micRestartTimer !== null;
+    if (wasListening) {
       userStoppedMic = true;
       stopMic();
       // Drop the reference NOW, synchronously: startMic() below resets
@@ -3700,8 +3748,24 @@ async function handleSubmit(e, forcedQuestion = null, forcedIncludePageContext =
     // (restoring them caused Turn 2 regex redaction to miss cue-detected names,
     // CVVs, or secrets). The worker seeds its session from `piiMap`, keeps
     // numbering consistent, and strips `piiMap` before calling the provider.
-    const historyForApi = history
-      .slice(epochInfo.start, -1)
+function stripPageDerivedHistory(messages) {
+  const kept = [];
+  let skipTurn = false;
+  for (const m of Array.isArray(messages) ? messages : []) {
+    if (!m) continue;
+    if (m.role === "user") {
+      skipTurn = Boolean(m.pageContext);
+    }
+    if (!skipTurn) kept.push(m);
+  }
+  while (kept.length && kept[0].role === "assistant") kept.shift();
+  return kept;
+}
+
+    const baseHistorySlice = sendPage
+      ? history.slice(epochInfo.start, -1)
+      : stripPageDerivedHistory(history.slice(0, -1));
+    const historyForApi = baseHistorySlice
       .slice(-(MAX_HISTORY_TURNS * 2))
       .map((m) => {
         if (m.role !== "assistant" || !m.piiMap) return m;
@@ -4014,12 +4078,12 @@ async function runQuickPageAction(apiPromptKey, displayPromptKey, factCheck = fa
   const vars = target ? { api: { language: t("en", target.nameKey) }, display: { language: t(lang, target.nameKey) } } : {};
   const composerQuestion = questionInput.value.trim();
   const hasReadyUserImage = attachments.some((a) => a.status === "ready" && a.kind === "image" && a.dataUrl);
+  const hasReadyTextAttachment = attachments.some((a) => a.status === "ready" && (a.kind === "text" || a.kind === "zip"));
   const factCheckImageMode = factCheck === true && hasReadyUserImage;
-  // With page reading disabled, Explain + a user-supplied image is an image-only
-  // request. Do not run Explain's forced Tavily preflight: it is neither needed
-  // to interpret the image nor permitted by the user's source boundary.
+  // With page reading disabled, Explain must not bypass the automatic
+  // web-research opt-out or send its canned instruction boilerplate to Tavily.
   const explainImageMode = !includeCurrentPage && apiPromptKey === "quickExplain_prompt" && hasReadyUserImage;
-  const effectiveForceWebResearch = forceWebResearch && !explainImageMode;
+  const effectiveForceWebResearch = forceWebResearch && includeCurrentPage;
   const effectiveApiPromptKey = factCheckImageMode ? "quickFactCheckImage_prompt" : apiPromptKey;
   const effectiveDisplayPromptKey = factCheckImageMode ? "quickFactCheckImage_display" : displayPromptKey;
   let apiPrompt = t("en", effectiveApiPromptKey, vars.api);
@@ -4041,9 +4105,10 @@ async function runQuickPageAction(apiPromptKey, displayPromptKey, factCheck = fa
       quickFactCheck_prompt: factCheckImageMode ? apiPrompt : "Fact-check only factual claims in the user's question and attached files/images. For each key claim, give a verdict (Accurate / Inaccurate / Misleading / Unverifiable), briefly explain the evidence, and cite authoritative sources where known. Do not use the current browser page or its selection.",
     };
     apiPrompt = scopedPrompts[apiPromptKey] || apiPrompt;
-    if (composerQuestion && translateMode) {
+    if (composerQuestion && translateMode && !hasReadyTextAttachment) {
       // The translation worker treats translateSource as the exact source and
-      // sends it through the format-preserving line translator.
+      // sends it through the format-preserving line translator when no text/ZIP
+      // attachment is present.
       translateSource = composerQuestion;
     } else if (composerQuestion) {
       apiPrompt += `\n\n[USER QUESTION]\n${composerQuestion}`;
@@ -4118,7 +4183,7 @@ questionInput.addEventListener("keydown", (e) => {
 });
 
 clearBtn.addEventListener("click", async () => {
-  if (isListening) {
+  if (isListening || micRestartTimer !== null) {
     userStoppedMic = true;
     stopMic();
   }
@@ -4131,7 +4196,7 @@ clearBtn.addEventListener("click", async () => {
 });
 
 historySelect.addEventListener("change", async () => {
-  if (isListening) {
+  if (isListening || micRestartTimer !== null) {
     userStoppedMic = true;
     stopMic();
   }
@@ -4285,7 +4350,7 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
     historyGeneration = nextGeneration;
     conversations = [];
     renderHistorySelect();
-    if (isListening) {
+    if (isListening || micRestartTimer !== null) {
       userStoppedMic = true;
       stopMic();
     }
@@ -4296,7 +4361,7 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
   // Compatibility with a history key removed by an older build or external
   // tool. Current deletion writes the generation and empty array together.
   if (!generationChanged && changes[HISTORY_STORAGE_KEY].newValue === undefined) {
-    if (isListening) {
+    if (isListening || micRestartTimer !== null) {
       userStoppedMic = true;
       stopMic();
     }

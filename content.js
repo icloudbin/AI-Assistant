@@ -247,7 +247,26 @@ function extractPageImageUrls() {
 // actual information a user entered into a web form.
 function extractVisibleFormFields() {
   if (!document.body) return "";
-  const controls = Array.from(document.querySelectorAll("input, textarea, select, [contenteditable='true'], [role='textbox'], [role='combobox'], [role='checkbox'], [role='radio']"));
+  const controlSelector = "input, textarea, select, [contenteditable='true'], [contenteditable=''], [contenteditable='plaintext-only'], [role='textbox'], [role='combobox'], [role='checkbox'], [role='radio']";
+  const controls = [];
+  const seenControls = new Set();
+  const collectControls = (root, depth = 0) => {
+    if (!root || depth > EXTRACT_MAX_DEPTH) return;
+    for (const el of root.querySelectorAll(controlSelector)) {
+      if (!seenControls.has(el)) {
+        seenControls.add(el);
+        controls.push(el);
+      }
+    }
+    for (const el of root.querySelectorAll("*")) {
+      if (el.shadowRoot) collectControls(el.shadowRoot, depth + 1);
+    }
+  };
+  collectControls(document.body);
+  const sensitiveAutocompleteTokens = new Set([
+    "current-password", "new-password", "one-time-code",
+    "cc-csc", "cc-number", "cc-exp", "cc-exp-month", "cc-exp-year",
+  ]);
   const lines = [];
   const seen = new Set();
   const hiddenByStyle = (el) => {
@@ -259,10 +278,11 @@ function extractVisibleFormFields() {
     } catch { return true; }
     return false;
   };
-  const clean = (value, max = 2000) => String(value ?? "").replace(/[\t\r\n]+/g, " ").replace(/\s{2,}/g, " ").trim().slice(0, max);
+  const clean = (value, max = 2000) => cutAtCodePointBoundary(String(value ?? "").replace(/[\t\r\n]+/g, " ").replace(/\s{2,}/g, " ").trim(), max);
   const labelFor = (el) => {
+    const rootNode = typeof el.getRootNode === "function" ? el.getRootNode() : document;
     const labelledBy = clean(el.getAttribute("aria-labelledby"))
-      .split(" ").filter(Boolean).map((id) => document.getElementById(id)?.innerText || "").filter(Boolean).join(" ");
+      .split(" ").filter(Boolean).map((id) => rootNode?.getElementById?.(id)?.innerText || document.getElementById(id)?.innerText || "").filter(Boolean).join(" ");
     const labels = Array.from(el.labels || []).map((label) => label.innerText || label.textContent || "").join(" ");
     const wrapping = el.closest("label")?.innerText || "";
     return clean(el.getAttribute("aria-label") || labelledBy || labels || wrapping || el.getAttribute("title") || el.getAttribute("placeholder") || el.name || el.id || "Unlabelled field", 240);
@@ -272,7 +292,8 @@ function extractVisibleFormFields() {
     const tag = el.localName;
     const type = tag === "input" ? String(el.type || "text").toLowerCase() : tag;
     if (["hidden", "password", "file", "submit", "button", "reset", "image"].includes(type)) continue;
-    if (["current-password", "new-password", "one-time-code", "cc-csc"].includes(String(el.getAttribute("autocomplete") || "").toLowerCase())) continue;
+    const autocompleteTokens = String(el.getAttribute("autocomplete") || "").toLowerCase().split(/\s+/).filter(Boolean);
+    if (autocompleteTokens.some((tok) => sensitiveAutocompleteTokens.has(tok))) continue;
     let value = "";
     if (type === "checkbox" || type === "radio" || el.getAttribute("role") === "checkbox" || el.getAttribute("role") === "radio") {
       if (!el.checked && el.getAttribute("aria-checked") !== "true") continue;
@@ -1537,14 +1558,14 @@ function extractPageContent(opts) {
   // fetched and included in the model request.
   if (!text) {
     const imageUrls = extractPageImageUrls();
-    if (!imageUrls.length) return null;
-    return {
-      source: 'generic-page-images',
+    const hasFormFields = Boolean(extractVisibleFormFields());
+    if (!imageUrls.length && !hasFormFields) return null;
+    return withPageImages({
+      source: imageUrls.length ? 'generic-page-images' : 'generic-page-form',
       title: document.title,
       url: location.href,
       text: '',
-      imageUrls,
-    };
+    });
   }
 
   return withPageImages({

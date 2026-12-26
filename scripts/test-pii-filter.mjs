@@ -872,6 +872,26 @@ check("without a session plain placeholders are used", R("jane@x.com") === "[EMA
     check("markdown link with %20 path + query secret preserves valid link and redacts all secrets",
       mdRed === "[Open](https://example.com/my%20page?email=[EMAIL#1]&token=[SECRET#1])", mdRed);
   }
+  {
+    // Percent-encoded parameter names, encoded query/fragment delimiters inside
+    // secret values (%23, %26), and double-encoded values (%2540) are redacted.
+    const s = createRedactionSession();
+    const encKey = R("https://example.com/?%74oken=mysecret%20value", s);
+    check("percent-encoded param name with %20 secret is redacted whole", encKey === "https://example.com/?%74oken=[SECRET#1]", encKey);
+    check("... and restores exact spelling", restorePlaceholders(encKey, s) === "https://example.com/?%74oken=mysecret%20value", restorePlaceholders(encKey, s));
+
+    const encHash = R("https://example.com/?token=abc%23def&email=a%40b.com", s);
+    check("query secret containing %23 (#) is redacted whole", encHash === "https://example.com/?token=[SECRET#2]&email=[EMAIL#1]", encHash);
+
+    const encAmp = R("https://example.com/?token=abc%26foo=bar&email=c%40d.com", s);
+    check("query secret containing %26 (&) is redacted whole", encAmp === "https://example.com/?token=[SECRET#3]&email=[EMAIL#2]", encAmp);
+
+    const dbl = R("https://example.com/my%20path?email=john%2540example.com", s);
+    check("double-encoded email in URL is redacted while preserving %20 in path", dbl === "https://example.com/my%20path?email=[EMAIL#3]", dbl);
+
+    const mixed = R("https://example.com/?a=one%40example.com&b=two%2540example.com", s);
+    check("single- and double-encoded emails in the same URL are both redacted", mixed === "https://example.com/?a=[EMAIL#4]&b=[EMAIL#5]", mixed);
+  }
 }
 
 // ---- Multi-turn history: assistant piiMap seeding & collision remapping ----

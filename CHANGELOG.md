@@ -1,5 +1,16 @@
 # Changelog
 
+## Privacy hardening, ZIP backup compression, and reliability fixes (v1.10.197)
+
+- Respect **Read current page** when disabled in quick actions (disable forced web research for Explain and preserve attached text/ZIP files in Translate) and strip page-derived history turns from ordinary follow-up questions.
+- Pre-redact percent-encoded query secret parameter names (`preRedactPercentQuerySecrets`) and run a second decode pass in `redactPercentEncodedUrls` to catch doubly-encoded PII.
+- Iteratively strip nested `customPrompt` delimiter markers (`stripCustomPromptMarkers`) and block additional reserved IPv6 ranges (`64:ff9b:1::/48`, `100::/64`, `2001:2::/48`, `2001:10::/28`, `2001:20::/28`, `3fff::/20`, `5f00::/16`) in `isNonPublicIPv6`.
+- Compress exported conversation history backups with Deflate (`createCompressedZip`) and enforce strict ZIP central-directory/local-header agreement, CRC-32, bounds, and selective entry extraction in `extractZipEntries`.
+- Keep Groq OTPM admission limit propagation consistent across batches (`groqMaxCompletionTokens` vs `groqOmitMaxCompletionTokens`) and surface `bg_error_emptyResponseTruncated` when `finish_reason: "length"` returns no emitted content.
+- Extend `content.js` form extraction across open `shadowRoot`s and `contenteditable` controls, filter payment `autocomplete` tokens, respect code-point boundaries, and keep image/form extraction on empty-body pages.
+- Cap voice-input auto-restarts with exponential backoff when recognition ends immediately, validate `data:image/...` byte length before `atob`, and align stale i18n/HTML/doc hints.
+- Added unit and Playwright E2E regression tests; build bumped to 1.10.197.
+
 ## Clamp Groq output tokens to advertised OTPM admission limit (v1.10.196)
 
 - Handle Groq HTTP 429 OTPM admission refusals (`Request too large ... on output tokens per minute (OTPM): Limit <N>, Requested <M>`) even when `max_completion_tokens` was omitted (such as `qwen/qwen3.8-27b` free-tier requests estimated at 1916 against Limit 1000).

@@ -797,8 +797,13 @@ chrome.runtime.onConnect.addListener((port) => {
         } finally {
           abortController.signal.removeEventListener("abort", onParentAbort);
           if (attemptCtx.truncatedByLength) callCtx.truncatedByLength = true;
-          if (attemptCtx.groqOmitMaxCompletionTokens) callCtx.groqOmitMaxCompletionTokens = true;
-          if (attemptCtx.groqMaxCompletionTokens) callCtx.groqMaxCompletionTokens = attemptCtx.groqMaxCompletionTokens;
+          if (attemptCtx.groqMaxCompletionTokens) {
+            callCtx.groqMaxCompletionTokens = attemptCtx.groqMaxCompletionTokens;
+            delete callCtx.groqOmitMaxCompletionTokens;
+          } else if (attemptCtx.groqOmitMaxCompletionTokens) {
+            callCtx.groqOmitMaxCompletionTokens = true;
+            delete callCtx.groqMaxCompletionTokens;
+          }
         }
       };
       let translationStoppedAt = null;
