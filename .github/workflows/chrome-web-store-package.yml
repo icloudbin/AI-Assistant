@@ -2,6 +2,10 @@ name: Chrome Web Store Package
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/chrome-web-store-package.yml
 
 permissions:
   contents: read
