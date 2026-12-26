@@ -1,5 +1,10 @@
 # Changelog
 
+## Stabilize Chromium clipboard regression test (v1.10.200)
+
+- Correct the clipboard-image E2E readiness check to distinguish the transient "reading" state from the completed "ready" state.
+- Build bumped to 1.10.200.
+
 ## Preserve report-only ZIP attachments and tighten translation regression (v1.10.199)
 
 - Keep a ZIP attachment when every text entry is rejected or ignored, provided extraction produced a useful report; rejected entry contents remain excluded.
