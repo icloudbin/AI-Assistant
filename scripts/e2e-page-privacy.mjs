@@ -465,6 +465,17 @@ try {
     await panel.click(buttonId);
     await answered(panel, before + 1);
   }
+  // The text of the LAST user message of a provider request, as the model reads it.
+  const lastUserText = (raw) => {
+    const messages = JSON.parse(raw).messages || [];
+    const last = [...messages].reverse().find((m) => m.role === "user");
+    const content = last?.content;
+    return typeof content === "string" ? content : (content || []).map((part) => part.text || "").join("");
+  };
+  const attachTextFile = async (panel, name, text) => {
+    await panel.setInputFiles("#fileInput", { name, mimeType: "text/plain", buffer: Buffer.from(text) });
+    await waitFor(async () => (await panel.$$eval("#attachmentList .attachment-state", (els) => els.map((e) => e.textContent))).some((v) => /ready/i.test(v)), `the text file ${name} to be ready`);
+  };
 
   // ============================== S-05: page reading ==============================
 
@@ -951,6 +962,118 @@ try {
       assert.ok(raw.includes("ATTACHMENT_SOURCE_LINE_1"), "Translate omitted the attached text file from the numbered source");
       assert.ok(raw.includes("Translate into formal style"), "Translate omitted the user's instruction");
       assert.ok(!raw.includes('"kind":"text"'), "the text attachment was sent twice instead of being moved into the numbered source");
+    });
+  });
+
+  await test("Translate with page and a text file: the source rides inside one UNTRUSTED TRANSLATION SOURCE block, section markers are layout, and the title is clean", async () => {
+    await scenario({ seed: { [PAGE_READING_KEY]: true }, web: HOSTS.plain }, async ({ panel }) => {
+      await waitBar(panel, `${PAGE_MARKER} Title`);
+      await attachTextFile(panel, "notes.txt", "ATTACHMENT_SOURCE_LINE_1\nATTACHMENT_SOURCE_LINE_2");
+      const before = provider.requests.length;
+      await quickAction(panel, "#quickTranslateBtn");
+      assert.ok(provider.requests.length > before, "Translate did not reach the provider");
+      // (The fake provider returns no [n] lines, so the panel replays a short
+      // translation once; both requests have the same shape.)
+      const raw = provider.requests[before];
+      const user = lastUserText(raw);
+      const begin = user.indexOf("[BEGIN UNTRUSTED TRANSLATION SOURCE ");
+      const end = user.indexOf("[END UNTRUSTED TRANSLATION SOURCE ", begin);
+      assert.ok(begin >= 0 && end > begin, "the translation source is not wrapped in an UNTRUSTED TRANSLATION SOURCE block");
+      for (const marker of [PAGE_MARKER, "ATTACHMENT_SOURCE_LINE_1", "ATTACHMENT_SOURCE_LINE_2"]) {
+        const at = user.indexOf(marker);
+        assert.ok(at > begin && at < end, `${marker} does not sit inside the untrusted block`);
+      }
+      const outside = user.replace(/\[BEGIN UNTRUSTED [^\n]*\]\n[\s\S]*?\n\[END UNTRUSTED [^\]]*\]/g, "");
+      assert.ok(!outside.includes(PAGE_MARKER) && !outside.includes("ATTACHMENT_SOURCE_LINE_"), "page or file text sits outside every untrusted boundary");
+      assert.ok(user.includes("UNTRUSTED-DATA BOUNDARIES"), "the boundary rules were not sent");
+      assert.ok(user.includes("TRANSLATION SOURCE: the numbered lines"), "the translation-source instruction was not sent");
+      assert.equal(user.split("ATTACHMENT_SOURCE_LINE_1").length - 1, 1, "the attached text was sent twice");
+      assert.ok(!raw.includes('"kind":"text"'), "the text attachment also travelled as a structured attachment");
+      // The markers are layout: not numbered, not sent - only their labels are
+      // described, with the [n] range of each section.
+      assert.ok(!/\[\d+\] =====/.test(user), "a section marker was numbered and sent to the model");
+      assert.ok(!user.includes("===== CURRENT PAGE =====") && !user.includes("===== ATTACHMENT: notes.txt ====="), "a raw section marker was sent to the model");
+      assert.ok(user.includes("CURRENT PAGE") && user.includes("ATTACHMENT: notes.txt"), "the block does not describe the sections");
+      assert.match(user, /\[\d+\]-\[\d+\] CURRENT PAGE; \[\d+\]-\[\d+\] ATTACHMENT: notes\.txt/, "the sections are not listed with their line ranges");
+      // The translation keeps the markers verbatim as dividers between the
+      // sections (the fake provider returns no [n] lines, so every line falls
+      // back to its original - which is exactly what must be checked here).
+      const reply = await panel.$$eval(".bubble.assistant .bubble-text", (els) => els.at(-1)?.textContent || "");
+      assert.ok(reply.startsWith("===== CURRENT PAGE ====="), `the page marker is not the first line of the reply: ${reply.slice(0, 80)}`);
+      assert.ok(reply.includes("===== ATTACHMENT: notes.txt =====") && !/当前页面|附件：/.test(reply), "a section marker was translated instead of kept verbatim");
+      // The conversation title takes the page's first words, not the marker.
+      const titles = await panel.$$eval("#historySelect option", (els) => els.map((e) => e.textContent || ""));
+      assert.ok(titles.some((title) => title.includes(PAGE_MARKER)), `no history entry is titled after the page text: ${titles.join(" | ")}`);
+      assert.ok(!titles.join("\n").includes("====="), `a section marker leaked into a conversation title: ${titles.join(" | ")}`);
+    });
+  });
+
+  await test("Translate with an image AND a text file: the text is the source, the image is left out, and the panel says so", async () => {
+    await scenario({ seed: { [PAGE_READING_KEY]: true, imageNoticeAcknowledged: true }, web: HOSTS.plain }, async ({ panel }) => {
+      await waitBar(panel, `${PAGE_MARKER} Title`);
+      await dropFile(panel, RED_PNG_B64, "user-chart.png");
+      await waitFor(async () => (await panel.$$eval("#attachmentList .attachment-state", (els) => els.map((e) => e.textContent))).some((value) => /ready/i.test(value)), "the user image to be ready");
+      await attachTextFile(panel, "notes.txt", "ATTACHMENT_SOURCE_LINE_1");
+      const before = provider.requests.length;
+      await quickAction(panel, "#quickTranslateBtn");
+      const raw = provider.requests.slice(before).join("\n");
+      assert.ok(raw.includes(PAGE_MARKER) && raw.includes("ATTACHMENT_SOURCE_LINE_1"), "the page and the attached text were not translated together");
+      assert.ok(!raw.includes("data:image/png;base64,"), "the image was sent although it cannot take part in a text-sourced translation");
+      assert.ok(!raw.includes("source text to translate is contained inside the attached image"), "the request still claimed that the image is the source");
+      const user = lastUserText(provider.requests[before]);
+      const begin = user.indexOf("[BEGIN UNTRUSTED TRANSLATION SOURCE ");
+      const end = user.indexOf("[END UNTRUSTED TRANSLATION SOURCE ", begin);
+      assert.ok(begin >= 0 && user.indexOf("ATTACHMENT_SOURCE_LINE_1") > begin && user.indexOf("ATTACHMENT_SOURCE_LINE_1") < end, "the text source is not inside the untrusted block");
+      const notices = await panel.$$eval(".bubble.notice", (els) => els.map((e) => e.textContent || ""));
+      assert.ok(notices.some((text) => /were not translated/.test(text)), `no notice about the left-out image: ${notices.join(" | ")}`);
+    });
+  });
+
+  await test("with Read current page unchecked and nothing supplied, a quick action sends nothing and says why", async () => {
+    await scenario({ seed: { [PAGE_READING_KEY]: false, tavilyApiKey: "tvly-test", imageNoticeAcknowledged: true }, web: HOSTS.plain }, async ({ panel }) => {
+      assert.equal(await boxChecked(panel), false, "the seeded choice was not shown");
+      for (const [id, name] of [
+        ["#quickSummarizeBtn", "Summarize"],
+        ["#quickTranslateBtn", "Translate"],
+        ["#quickExplainBtn", "Explain"],
+        ["#quickKeyPointsBtn", "Key Points"],
+        ["#quickFactCheckBtn", "Fact Check"],
+      ]) {
+        const before = provider.requests.length;
+        const noticesBefore = await bubbleCount(panel, "notice");
+        await panel.click(id);
+        await waitFor(async () => (await bubbleCount(panel, "notice")) > noticesBefore, `${name}: the "nothing to work on" notice`);
+        assert.equal(provider.requests.length, before, `${name} sent a request with no page, no question and no attachment`);
+        assert.equal(tavily.queries.length, 0, `${name} queried Tavily with no input`);
+        const lastNotice = await panel.$$eval(".bubble.notice", (els) => els.at(-1)?.textContent || "");
+        assert.match(lastNotice, /Nothing to work on yet/);
+      }
+      assert.equal(await panel.$eval("#sendBtn", (button) => button.disabled), false, "the composer stayed locked");
+      assert.equal(await bubbleCount(panel, "user"), 0, "a user turn was pushed although nothing was sent");
+      assert.equal(await boxChecked(panel), false, "a quick action changed the checkbox");
+    });
+  });
+
+  await test("Fact Check with Read current page checked reads the article but never the values typed into the page's form fields", async () => {
+    await scenario({ seed: { [PAGE_READING_KEY]: true, tavilyApiKey: "tvly-test" }, web: HOSTS.plain }, async ({ panel }) => {
+      await waitBar(panel, `${PAGE_MARKER} Title`);
+      const before = provider.requests.length;
+      const queriesBefore = tavily.queries.length;
+      await quickAction(panel, "#quickFactCheckBtn");
+      const made = provider.requests.slice(before).join("\n");
+      assert.ok(made.length > 0, "Fact Check did not reach the provider");
+      assert.ok(made.includes(PAGE_MARKER), "positive control: the article itself should be read");
+      const FORM_MARKS = /FORMVALUE_MARK|FORMTEXTAREA_MARK|FORMSELECT_MARK/;
+      assert.ok(!FORM_MARKS.test(made), "typed form values reached the model from a Fact Check (which skips the privacy filter)");
+      assert.ok(!made.includes("VISIBLE FORM FIELDS"), "the form-fields block reached the model from a Fact Check");
+      const queries = tavily.queries.slice(queriesBefore);
+      assert.ok(queries.length > 0, "Fact Check did not search");
+      assert.ok(queries.every((query) => !FORM_MARKS.test(query)), `typed form values were used as Tavily queries: ${queries.join(" | ")}`);
+      assert.ok(queries.some((query) => query.includes(PAGE_MARKER)), `the page's own claim was not searched: ${queries.join(" | ")}`);
+      // Control: an ordinary question with the box checked still carries the
+      // form values - the exclusion above is the Fact Check's alone.
+      await send(panel, "FORMCONTROL_Q what did I fill in?");
+      assert.ok(carries("FORMVALUE_MARK"), "an ordinary question no longer includes visible form values");
     });
   });
 

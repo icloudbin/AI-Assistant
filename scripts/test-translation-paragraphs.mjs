@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
-import { prepareLineTranslation, LineTranslator } from "../translate-lines.js";
+import { prepareLineTranslation, numberedBatches, LineTranslator } from "../translate-lines.js";
+import { isTranslationSectionMarker } from "../models.js";
 import { chooseTranslationSelection } from "../translation-selection.js";
 
 const source = [
@@ -674,4 +675,43 @@ console.log("OK: translated paragraphs, trailing whitespace, and selection-sourc
     assert.equal(lt.missing, 0, "every continuation chunk was translated");
     assert.equal(out, prepared.lines.map((l, i) => (l.translatable ? `T${i + 1}` : l.raw)).join("\n"), "chunks join in order with single newlines");
   }
+}
+
+// Section markers inside a multi-source translation (current page + attached
+// files, see sidepanel.js buildTranslationAttachmentBlocks) are LAYOUT: never
+// numbered, never sent to the model, and written back verbatim as dividers
+// between the translated sections. Only lines the caller marks as static are
+// affected - a marker-like line in an ordinary translation stays translatable.
+{
+  const marked = [
+    "===== CURRENT PAGE =====",
+    "Page heading",
+    "",
+    "Page paragraph.",
+    "",
+    "===== ATTACHMENT: notes.txt =====",
+    "File line one.",
+  ].join("\n");
+  const p = prepareLineTranslation(marked, 120000, { isStaticLine: isTranslationSectionMarker });
+  assert.ok(p, "marked source prepares");
+  // Tags keep their source-line positions (index + 1); the static marker lines
+  // simply get no tag of their own.
+  assert.equal(p.numbered, "[2] Page heading\n[4] Page paragraph.\n[7] File line one.", "markers are not numbered");
+  const batches = numberedBatches(p);
+  assert.equal(batches.length, 1, "the marked source fits one batch");
+  assert.ok(!batches[0].includes("====="), "no marker reaches the model's batch");
+  let out = "";
+  const lt = new LineTranslator(p, (d) => { out += d; });
+  lt.push("[2] 页面标题\n[4] 页面段落。\n[7] 文件第一行。\n");
+  lt.endBatch();
+  lt.finish();
+  assert.equal(
+    out,
+    ["===== CURRENT PAGE =====", "页面标题", "", "页面段落。", "", "===== ATTACHMENT: notes.txt =====", "文件第一行。"].join("\n"),
+    "markers come back verbatim between the translated sections",
+  );
+  assert.equal(lt.missing, 0, "a static marker is neither expected nor missing");
+
+  const plain = prepareLineTranslation(marked);
+  assert.equal(plain.numbered, "[1] ===== CURRENT PAGE =====\n[2] Page heading\n[4] Page paragraph.\n[6] ===== ATTACHMENT: notes.txt =====\n[7] File line one.", "without the option a marker-like line is ordinary translatable text");
 }

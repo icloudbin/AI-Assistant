@@ -245,6 +245,55 @@ function extractPageImageUrls() {
 // select and textarea elements because their values are properties, not text
 // nodes; without this pass, an enabled page-reading request could omit the
 // actual information a user entered into a web form.
+//
+// What is NEVER captured, because it is a secret or a one-time credential
+// rather than "what the form says": password and hidden controls, one-time
+// codes and PINs, card security codes, captcha and security answers - told by
+// control type, by an autocomplete token (on the control or on its form), by
+// what the field is called (name, id, label, placeholder ...) or by a
+// password manager's "ignore" marker. Search boxes are left out too: what was
+// typed there is a query, not form content. The privacy filter
+// (background.js) remains the safety net for everything else, and a Fact
+// Check does not receive this block at all (see excludeFormFields).
+const SENSITIVE_AUTOCOMPLETE_TOKENS = new Set([
+  "current-password", "new-password", "one-time-code",
+  "cc-csc", "cc-number", "cc-exp", "cc-exp-month", "cc-exp-year",
+]);
+// What a field is CALLED when its value is a secret or a one-time credential.
+// The name is first turned into a word list ("otpInput", "cc-Number" and
+// "security_code" all become separate words), so the Latin alternatives are
+// whole words and never match inside "shipping" or "pinterest".
+const SENSITIVE_FIELD_NAME_RE = /(?:^| )(?:pin|pincode|otp|passcode|passwd|pwd|password|cvv|cvc|csc|cid|ccv|ssn|captcha|mfa|2fa|security code|security answer|secret answer|verification code|verification value|auth code|authentication code|login code|one time(?: code| password| pass| pin)?|mot de passe|motdepasse|contrase[nñ]a|maiden|code de sécurité|code de vérification|código de seguridad|セキュリティコード)(?: |$)|密码|口令|验证码|校验码|动态码|动态密码|支付密码|安全码|安全问题|保密答案|暗証|認証コード|パスワード|ワンタイム/;
+function isSensitiveFieldName(raw) {
+  const called = String(raw ?? "")
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/[^a-z0-9\u0080-\uffff]+/gi, " ")
+    .toLowerCase();
+  return SENSITIVE_FIELD_NAME_RE.test(called);
+}
+
+function isSensitiveControl(el, type) {
+  // What the field is called: its own names, its form's, and its label's.
+  const labels = Array.from(el.labels || []);
+  const labelText = labels.length
+    ? labels.map((label) => label.textContent || "").join(" ")
+    : (el.closest("label")?.textContent || "");
+  const called = [
+    el.name, el.id, el.getAttribute("autocomplete"), el.form?.getAttribute?.("autocomplete"),
+    el.getAttribute("aria-label"), el.getAttribute("placeholder"), el.getAttribute("title"),
+    el.getAttribute("data-testid"), String(labelText || "").slice(0, 120),
+  ].filter(Boolean).join(" ");
+  if (isSensitiveFieldName(called)) return true;
+  const autocompleteTokens = String(el.getAttribute("autocomplete") || "").toLowerCase().split(/\s+/).filter(Boolean)
+    .concat(String(el.form?.getAttribute?.("autocomplete") || "").toLowerCase().split(/\s+/).filter(Boolean));
+  if (autocompleteTokens.some((tok) => SENSITIVE_AUTOCOMPLETE_TOKENS.has(tok))) return true;
+  // A numeric field of at most six characters is a PIN or a one-time code in
+  // practice, whatever the site named it.
+  if ((type === "text" || type === "tel" || type === "number") && el.inputMode === "numeric" && el.maxLength >= 0 && el.maxLength <= 6) return true;
+  // Password managers mark fields they must never fill or remember.
+  return Boolean(el.closest("[data-lpignore='true'], [data-1p-ignore], [data-bwignore]"));
+}
+
 function extractVisibleFormFields() {
   if (!document.body) return "";
   const controlSelector = "input, textarea, select, [contenteditable='true'], [contenteditable=''], [contenteditable='plaintext-only'], [role='textbox'], [role='combobox'], [role='checkbox'], [role='radio']";
@@ -263,20 +312,27 @@ function extractVisibleFormFields() {
     }
   };
   collectControls(document.body);
-  const sensitiveAutocompleteTokens = new Set([
-    "current-password", "new-password", "one-time-code",
-    "cc-csc", "cc-number", "cc-exp", "cc-exp-month", "cc-exp-year",
-  ]);
   const lines = [];
   const seen = new Set();
   const hiddenByStyle = (el) => {
     if (el.closest("[hidden], [aria-hidden='true']")) return true;
+    // One style query: checkVisibility() (Chrome 105+) already covers
+    // display:none and opacity:0 on the element and on its ancestors, and
+    // visibility on the element (it is inherited). The computed-style checks
+    // are only the fallback for a browser without it.
+    if (typeof el.checkVisibility === "function") {
+      try {
+        return !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+      } catch {
+        return true;
+      }
+    }
     try {
       const style = getComputedStyle(el);
-      if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse" || Number(style.opacity) === 0) return true;
-      if (typeof el.checkVisibility === "function" && !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return true;
-    } catch { return true; }
-    return false;
+      return style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse" || Number(style.opacity) === 0;
+    } catch {
+      return true;
+    }
   };
   const clean = (value, max = 2000) => cutAtCodePointBoundary(String(value ?? "").replace(/[\t\r\n]+/g, " ").replace(/\s{2,}/g, " ").trim(), max);
   const labelFor = (el) => {
@@ -291,9 +347,10 @@ function extractVisibleFormFields() {
     if (!el || hiddenByStyle(el)) continue;
     const tag = el.localName;
     const type = tag === "input" ? String(el.type || "text").toLowerCase() : tag;
-    if (["hidden", "password", "file", "submit", "button", "reset", "image"].includes(type)) continue;
-    const autocompleteTokens = String(el.getAttribute("autocomplete") || "").toLowerCase().split(/\s+/).filter(Boolean);
-    if (autocompleteTokens.some((tok) => sensitiveAutocompleteTokens.has(tok))) continue;
+    if (["hidden", "password", "file", "submit", "button", "reset", "image", "search"].includes(type)) continue;
+    // A search box (also the common ARIA spellings and a search landmark).
+    if (el.getAttribute("role") === "searchbox" || el.closest("[role='search']")) continue;
+    if (isSensitiveControl(el, type)) continue;
     let value = "";
     if (type === "checkbox" || type === "radio" || el.getAttribute("role") === "checkbox" || el.getAttribute("role") === "radio") {
       if (!el.checked && el.getAttribute("aria-checked") !== "true") continue;
@@ -317,24 +374,28 @@ function extractVisibleFormFields() {
   return lines.length ? `VISIBLE FORM FIELDS:\n${lines.join("\n")}` : "";
 }
 
-function withPageImages(result) {
+// `formFields`: the form-fields block for this capture. extractPageContent()
+// reads it ONCE per capture and passes it to whichever extractor returns - as
+// "" when the capture must not carry form values (a Fact Check, see
+// excludeFormFields). Undefined reads it now.
+function withPageImages(result, formFields = undefined) {
   if (!result) return null;
-  let formFields = extractVisibleFormFields();
+  let block = formFields === undefined ? extractVisibleFormFields() : formFields;
   // Keep form context bounded and reserve room for it even when the article
   // itself reaches the page-text cap. Form values are often the key context
   // needed to explain a web form, so they must not be silently cut off at EOF.
-  if (formFields.length > 20000) {
-    formFields = cutAtCodePointBoundary(formFields, 20000);
+  if (block.length > 20000) {
+    block = cutAtCodePointBoundary(block, 20000);
     pageTextTruncated = true;
   }
   const baseText = String(result.text || "");
-  const baseTextLimit = Math.max(0, PAGE_CONTEXT_CHAR_LIMIT - (formFields ? formFields.length + 2 : 0));
+  const baseTextLimit = Math.max(0, PAGE_CONTEXT_CHAR_LIMIT - (block ? block.length + 2 : 0));
   let pageText = baseText;
   if (baseText.length > baseTextLimit) {
     pageTextTruncated = true;
     pageText = cutAtCodePointBoundary(baseText, baseTextLimit);
   }
-  const text = [pageText, formFields].filter(Boolean).join("\n\n");
+  const text = [pageText, block].filter(Boolean).join("\n\n");
   return {
     ...result,
     text,
@@ -1403,7 +1464,7 @@ function mdCut(text) {
 // row's buttons are noise tags. The author's own follow-up posts look like
 // any other reply and are left out - a self-thread is not distinguishable
 // from a discussion in this DOM.
-function extractXMainPost() {
+function extractXMainPost(formFields = undefined) {
   const host = String(location.hostname || '').toLowerCase();
   if (!/(^|\.)x\.com$/.test(host) && !/(^|\.)twitter\.com$/.test(host)) return null;
   // Only post pages /<user>/status/<id>: a timeline, search or profile has no
@@ -1423,7 +1484,7 @@ function extractXMainPost() {
     title: document.title,
     url: location.href,
     text: capPageText(text),
-  });
+  }, formFields);
 }
 
 // Comment sections that carry their role only in a data-testid (component-style
@@ -1498,32 +1559,38 @@ function extractSelectionMarkdown() {
 function extractPageContent(opts) {
   resetReaderModeCache();
   pageTextTruncated = false;
+  // The form-fields block is read ONCE per capture, here, and handed to
+  // whichever extractor returns (the empty-text fallback below used to read
+  // it a second time). A Fact Check (see excludeComments) gets none: it skips
+  // the privacy filter and turns page sentences into search queries, and the
+  // values in that block are what the USER typed into the page.
+  const formFields = opts && opts.excludeFormFields ? '' : extractVisibleFormFields();
   const mailPlus = extractSynologyMailPlus();
-  if (mailPlus) return withPageImages(mailPlus);
+  if (mailPlus) return withPageImages(mailPlus, formFields);
 
   const protonMail = extractProtonMail();
-  if (protonMail) return withPageImages(protonMail);
+  if (protonMail) return withPageImages(protonMail, formFields);
 
   const reddit = extractRedditArticle();
-  if (reddit) return withPageImages(reddit);
+  if (reddit) return withPageImages(reddit, formFields);
 
   const synologyCommunity = extractSynologyCommunity();
-  if (synologyCommunity) return withPageImages(synologyCommunity);
+  if (synologyCommunity) return withPageImages(synologyCommunity, formFields);
 
   const amazonProduct = extractAmazonProductPage();
-  if (amazonProduct) return withPageImages(amazonProduct);
+  if (amazonProduct) return withPageImages(amazonProduct, formFields);
 
   // Only the Fact Check quick action asks for the article without the
   // discussion under it (see the block comment above).
   const excludeComments = !!(opts && opts.excludeComments);
   if (excludeComments) {
-    const xPost = extractXMainPost();
+    const xPost = extractXMainPost(formFields);
     if (xPost) return xPost;
   }
 
   if (opts && opts.markdown) {
     const markdownPage = extractPageMarkdownContent();
-    if (markdownPage) return withPageImages(markdownPage);
+    if (markdownPage) return withPageImages(markdownPage, formFields);
   }
 
   // Comment containers named by data-testid are skipped here (reader mode and
@@ -1532,7 +1599,7 @@ function extractPageContent(opts) {
   const commentSkip = excludeComments ? findCommentSkipElements() : null;
 
   const readerMode = extractReaderModeArticle(commentSkip);
-  if (readerMode) return withPageImages(readerMode);
+  if (readerMode) return withPageImages(readerMode, formFields);
 
   // Last-resort extraction: still exclude common page chrome/noise rather
   // than returning document.body.innerText verbatim. This is important for
@@ -1542,7 +1609,7 @@ function extractPageContent(opts) {
   if (!document.body) return null;
 
   // Walk the live tree read-only (see readVisibleText): the page is never
-  // cloned, modified, or re-laid-out.
+  // cloned, modified, or re-laid out.
   let text = readVisibleText(document.body, { skipElements: commentSkip }).replace(/\n{3,}/g, '\n\n').trim();
   // Noise filtering must never be the reason a page comes back empty: when it
   // left (almost) nothing, read the page again without it. Menus and footers
@@ -1558,14 +1625,13 @@ function extractPageContent(opts) {
   // fetched and included in the model request.
   if (!text) {
     const imageUrls = extractPageImageUrls();
-    const hasFormFields = Boolean(extractVisibleFormFields());
-    if (!imageUrls.length && !hasFormFields) return null;
+    if (!imageUrls.length && !formFields) return null;
     return withPageImages({
       source: imageUrls.length ? 'generic-page-images' : 'generic-page-form',
       title: document.title,
       url: location.href,
       text: '',
-    });
+    }, formFields);
   }
 
   return withPageImages({
@@ -1573,7 +1639,7 @@ function extractPageContent(opts) {
     title: document.title,
     url: location.href,
     text: capPageText(text),
-  });
+  }, formFields);
 }
 
   return { extractPageContent, extractSelectionMarkdown };
@@ -1634,7 +1700,7 @@ globalThis.__aiAssistantMessageListener = (msg, sender, sendResponse) => {
     if (extractionStarted) return;
     extractionStarted = true;
     try {
-      sendResponse({ ok: true, data: globalThis.__aiAssistantPageExtractor().extractPageContent({ markdown: msg.format === 'markdown', excludeComments: msg.excludeComments === true }) });
+      sendResponse({ ok: true, data: globalThis.__aiAssistantPageExtractor().extractPageContent({ markdown: msg.format === 'markdown', excludeComments: msg.excludeComments === true, excludeFormFields: msg.excludeFormFields === true }) });
     } catch (err) {
       sendResponse({ ok: false, error: String(err?.message || err) });
     }

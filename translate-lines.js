@@ -311,7 +311,12 @@ function splitLongBody(body, max) {
   return chunks;
 }
 
-export function prepareLineTranslation(source, maxChars = 120000) {
+// `options.isStaticLine(raw)`: lines the caller declares to be layout rather
+// than text - the section markers of a multi-source translation (current page
+// + attached files, see models.js isTranslationSectionMarker). They are kept
+// exactly like letter-less separators: never numbered, never sent to the model,
+// and written back verbatim by LineTranslator as dividers between sections.
+export function prepareLineTranslation(source, maxChars = 120000, options = {}) {
   let text = String(source ?? "").replace(/\r\n?/g, "\n");
   let truncated = false;
   if (text.length > maxChars) {
@@ -335,8 +340,10 @@ export function prepareLineTranslation(source, maxChars = 120000) {
     const body = trailingWhitespace
       ? bodyAndTrailingWhitespace.slice(0, -trailingWhitespace.length)
       : bodyAndTrailingWhitespace;
-    // Code (inside fences), fence lines, image lines and letter-less lines stay as they are.
-    const translatable = !isFence && !inFence && !IMAGE_LINE_RE.test(raw) && HAS_LETTER_RE.test(body);
+    // Code (inside fences), fence lines, image lines, caller-declared layout
+    // lines and letter-less lines stay as they are.
+    const translatable = !isFence && !inFence && !IMAGE_LINE_RE.test(raw) && HAS_LETTER_RE.test(body)
+      && !(options.isStaticLine && options.isStaticLine(raw));
     if (!translatable) {
       lines.push({ raw, prefix, body, trailingWhitespace, safe: body, tokens: [], translatable: false });
       continue;

@@ -306,7 +306,7 @@ async function streamDeepSeek(model, question, pageContext, history, images, ctx
     },
     body: JSON.stringify({
       model: model.apiModel,
-      messages: buildMessages(question, pageContext, history, customPrompt, images, ctx.lang, ctx.translateMode, { boundaryId: ctx.boundaryId, attachments: ctx.attachments }),
+      messages: buildMessages(question, pageContext, history, customPrompt, images, ctx.lang, ctx.translateMode, { boundaryId: ctx.boundaryId, attachments: ctx.attachments, translationSource: ctx.translationSource, translationSections: ctx.translationSections }),
       stream: true,
       ...(model.thinking ? { thinking: { type: model.thinking } } : {}),
       ...(model.reasoningEffort ? { reasoning_effort: model.reasoningEffort } : {}),
@@ -380,7 +380,7 @@ async function streamGroq(model, question, pageContext, history, images, ctx) {
     : (ctx.groqMaxCompletionTokens ?? model.maxOutputTokens);
   const body = {
     model: model.apiModel,
-    messages: buildMessages(question, pageContext, history, customPrompt, images, ctx.lang, ctx.translateMode, { boundaryId: ctx.boundaryId, attachments: ctx.attachments }),
+    messages: buildMessages(question, pageContext, history, customPrompt, images, ctx.lang, ctx.translateMode, { boundaryId: ctx.boundaryId, attachments: ctx.attachments, translationSource: ctx.translationSource, translationSections: ctx.translationSections }),
     stream: true,
     // Catalog-level output cap (see maxOutputTokens in models.js): without
     // it Groq stops the reply at its small per-model default (probed live

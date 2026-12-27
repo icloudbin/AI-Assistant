@@ -1,5 +1,5 @@
 // background.js (root directory)
-import { findKnownModel, DEFAULT_MAX_PAGE_CHARS, MAX_PAGE_CONTEXT_CHARS, cutAtCodePointBoundary, truncatePageContextText } from "./models.js";
+import { findKnownModel, DEFAULT_MAX_PAGE_CHARS, MAX_PAGE_CONTEXT_CHARS, cutAtCodePointBoundary, truncatePageContextText, stripFormFieldsSection, isTranslationSectionMarker, translationSectionMarkerLabel } from "./models.js";
 import { AUTO_WEB_RESEARCH_KEY, LANGUAGE_STORAGE_KEY, PENDING_CONTEXT_ACTION_KEY } from "./storage-keys.js";
 import { getStoredLanguage, t } from "./i18n.js";
 import { restoreSettingsFromBackupOnce } from "./settings-storage.js";
@@ -425,6 +425,48 @@ async function runBatchWithRetry(run, signal, onWait = null) {
   }
 }
 
+// One line describing the sections of a translation source, for the header of
+// the UNTRUSTED TRANSLATION SOURCE block. The side panel opens each source
+// (current page, each attached file, each ZIP entry) with a marker line (see
+// isTranslationSectionMarker in models.js). Those markers are layout and are
+// not sent to the model, so this line is how it still learns where a file
+// begins: "[first]-[last] LABEL" per section, in the "[n]" tags of the lines.
+// Bounded: an 80-entry ZIP would otherwise add thousands of characters to
+// every batch. "" when the source has fewer than two sections.
+const TRANSLATION_SECTIONS_LINE_MAX_CHARS = 600;
+const TRANSLATION_SECTIONS_LINE_MAX_ENTRIES = 12;
+function translationSectionsLine(prepared) {
+  const sections = [];
+  let current = null;
+  prepared.lines.forEach((line, index) => {
+    if (!line.translatable) {
+      if (isTranslationSectionMarker(line.raw)) {
+        current = { label: translationSectionMarkerLabel(line.raw), from: 0, to: 0 };
+        sections.push(current);
+      }
+      return;
+    }
+    if (!current) {
+      current = { label: "", from: index + 1, to: index + 1 };
+      sections.push(current);
+    }
+    if (!current.from) current.from = index + 1;
+    current.to = index + 1;
+  });
+  const described = sections.filter((s) => s.to >= s.from);
+  if (described.length < 2) return "";
+  const parts = [];
+  let used = 0;
+  for (const s of described) {
+    const part = `[${s.from}]-[${s.to}] ${cutAtCodePointBoundary(s.label || "text before the first section marker", 160)}`;
+    if (parts.length >= TRANSLATION_SECTIONS_LINE_MAX_ENTRIES || used + part.length > TRANSLATION_SECTIONS_LINE_MAX_CHARS) break;
+    parts.push(part);
+    used += part.length;
+  }
+  const more = described.length - parts.length;
+  return `Sections (in the [n] tags): ${parts.join("; ")}${more > 0 ? `; and ${more} more section(s)` : ""}`;
+}
+
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== "ai-chat") return;
   // The chat port carries API-key-backed requests; serve only our own pages.
@@ -587,6 +629,16 @@ chrome.runtime.onConnect.addListener((port) => {
       // unaffected by, any attached images (see normalizedImages below),
       // which are sent whenever present regardless of this toggle.
       let requestPageContext = includePageContext === true ? pageContext : null;
+      // A Fact Check skips the privacy filter and turns page sentences into
+      // Tavily queries, so it must never carry what the USER typed into the
+      // page's form fields (the VISIBLE FORM FIELDS block content.js appends to
+      // the page text). The content script leaves the block out for a fact
+      // check; this removes it again whatever an extractor sent, before any
+      // claim is mined and before the page text reaches the model.
+      if (factCheck?.enabled === true && requestPageContext && !requestPageContext.captureFailed) {
+        const articleText = stripFormFieldsSection(requestPageContext.text || "");
+        if (articleText !== requestPageContext.text) requestPageContext = { ...requestPageContext, text: articleText };
+      }
       // Resolve the model from the canonical catalog for THIS request.
       // Never trust provider/apiModel/thinking values supplied by the UI and
       // never silently fall back to another provider. Legacy IDs are resolved
@@ -696,7 +748,9 @@ chrome.runtime.onConnect.addListener((port) => {
         const source = usingSelection
           ? translateSource
           : (requestPageContext && !requestPageContext.captureFailed ? requestPageContext.text : "");
-        const prepared = source ? prepareLineTranslation(source, MAX_PAGE_CONTEXT_CHARS) : null;
+        // Section markers of a multi-source translation (current page + attached
+        // files) are layout: static lines that get no number.
+        const prepared = source ? prepareLineTranslation(source, MAX_PAGE_CONTEXT_CHARS, { isStaticLine: isTranslationSectionMarker }) : null;
         if (prepared) {
           ctx.translateMode = "lines";
           const cutUpstream = usingSelection ? translateSourceTruncated === true : requestPageContext?.truncated === true;
@@ -707,8 +761,14 @@ chrome.runtime.onConnect.addListener((port) => {
           translationBatches = numberedBatches(prepared);
           translationPrepared = prepared;
           ctx.lineTranslator = new LineTranslator(prepared, (delta) => ctx.sendChunk(delta), lineTranslatorOptions);
-          if (typeof translateSource === "string" && translateSource.trim()) {
-            effectiveQuestion = `${question}\n\n${prepared.numbered}`;
+          if (usingSelection) {
+            // The numbered lines travel in the UNTRUSTED TRANSLATION SOURCE block
+            // of the user turn (see buildMessages) - never appended to the user's
+            // own words. The source is third-party content: highlighted text,
+            // text the user pasted, or page and file text the side panel merged.
+            // Each batch replaces the block's lines (see the batch loop below).
+            ctx.translationSections = translationSectionsLine(prepared);
+            ctx.translationSource = translationBatches[0];
           } else {
             requestPageContextFinal = { ...requestPageContext, text: prepared.numbered };
           }
@@ -787,6 +847,11 @@ chrome.runtime.onConnect.addListener((port) => {
           ...callCtx,
           signal: attemptController.signal,
           abort: () => attemptController.abort(),
+          // "Cut by the output limit" describes ONE attempt. Inherited from the
+          // request state it leaked into every later attempt: after one batch
+          // was cut, a genuinely empty reply from the next batch was reported
+          // as cut by the limit. The finally block below propagates it upwards.
+          truncatedByLength: false,
         };
         try {
           if (model.provider === "deepseek") {
@@ -825,9 +890,15 @@ chrome.runtime.onConnect.addListener((port) => {
         for (const batch of translationBatches) {
           try {
             await runBatchWithRetry(
-              () => (translateUsingSelection
-                ? runProvider(`${question}\n\n${batch}`, requestPageContextFinal)
-                : runProvider(effectiveQuestion, { ...requestPageContext, text: batch })),
+              () => {
+                if (translateUsingSelection) {
+                  // This batch's lines replace the UNTRUSTED TRANSLATION SOURCE
+                  // block's content; the question itself stays the user's own words.
+                  ctx.translationSource = batch;
+                  return runProvider(effectiveQuestion, requestPageContextFinal);
+                }
+                return runProvider(effectiveQuestion, { ...requestPageContext, text: batch });
+              },
               abortController.signal,
               announceWait,
             );
@@ -1461,7 +1532,9 @@ const NAME_PLACEHOLDER_RE = /\\?\[NAME(?:#\d+)?\\?\]/;
 
 function pageResearchQuery(question, pageContext) {
   const title = cleanResearchText(pageContext?.title, 280);
-  const excerpt = cleanResearchText(pageContext?.text, 620);
+  // Only the page's own text: the form-fields block holds what the user typed
+  // into the page, which is not something to search for on a short page.
+  const excerpt = cleanResearchText(stripFormFieldsSection(pageContext?.text), 620);
   // A fixed quick-action instruction such as "Explain the current page" is
   // not useful as a search query. Use the current page's own identifying
   // information, while the original instruction remains the model prompt.

@@ -26,11 +26,45 @@ export function cutAtCodePointBoundary(text, max) {
 }
 
 const VISIBLE_FORM_FIELDS_HEAD = "VISIBLE FORM FIELDS:\n";
-const MAX_FORM_FIELDS_RATIO = 0.5;
+
+/**
+ * Splits extracted page context into the article body and the trailing
+ * "VISIBLE FORM FIELDS" block that content.js appends (extractVisibleFormFields).
+ * formBlock is "" when the text has none. The block is recognised only by the
+ * exact header followed by a field line, so a page that merely quotes the
+ * words "VISIBLE FORM FIELDS:" is left alone.
+ */
+export function splitPageContextFormFields(text) {
+  const raw = String(text ?? "");
+  if (raw.startsWith(`${VISIBLE_FORM_FIELDS_HEAD}- `)) return { body: "", formBlock: raw };
+  const marker = `\n\n${VISIBLE_FORM_FIELDS_HEAD}`;
+  const idx = raw.lastIndexOf(marker);
+  if (idx >= 0 && raw.slice(idx + 2).startsWith(`${VISIBLE_FORM_FIELDS_HEAD}- `)) {
+    return { body: raw.slice(0, idx), formBlock: raw.slice(idx + 2) };
+  }
+  return { body: raw, formBlock: "" };
+}
+
+/**
+ * The page text without its form-fields block. Those values are what the USER
+ * typed into the page, not content the page published: a request type that
+ * must not carry them (a Fact Check skips the privacy filter and turns page
+ * sentences into search queries) removes them here, whatever the extractor sent.
+ */
+export function stripFormFieldsSection(text) {
+  const { body, formBlock } = splitPageContextFormFields(text);
+  return formBlock ? body : String(text ?? "");
+}
 
 /**
  * Truncates extracted page context text to a model's character budget while
  * preserving the trailing VISIBLE FORM FIELDS section when present.
+ *
+ * The two sides share the budget fairly: each gets what it needs, and a side
+ * that needs less than half leaves its unused share to the other. Only when
+ * both exceed half does each get half - so neither can crowd the other out,
+ * and a short article next to a long form block no longer throws away half
+ * the budget (form-heavy pages are exactly what the form block exists for).
  */
 export function truncatePageContextText(text, maxChars) {
   const raw = String(text ?? "");
@@ -42,34 +76,45 @@ export function truncatePageContextText(text, maxChars) {
     if (nl > cap * 0.8) cut = cut.slice(0, nl);
     return cut;
   };
-  let body = raw;
-  let formBlock = "";
-  if (raw.startsWith(`${VISIBLE_FORM_FIELDS_HEAD}- `)) {
-    body = "";
-    formBlock = raw;
-  } else {
-    const marker = `\n\n${VISIBLE_FORM_FIELDS_HEAD}`;
-    const idx = raw.lastIndexOf(marker);
-    if (idx >= 0) {
-      const candidateForm = raw.slice(idx + 2);
-      if (candidateForm.startsWith(`${VISIBLE_FORM_FIELDS_HEAD}- `)) {
-        body = raw.slice(0, idx);
-        formBlock = candidateForm;
-      }
-    }
-  }
+  const { body, formBlock } = splitPageContextFormFields(raw);
   if (!formBlock) return trimToLine(raw, limit);
-  const maxForm = body
-    ? Math.min(limit, Math.max(0, Math.floor(limit * MAX_FORM_FIELDS_RATIO)))
-    : limit;
-  if (formBlock.length > maxForm) {
-    formBlock = trimToLine(formBlock, maxForm);
+  const separator = "\n\n";
+  const available = Math.max(0, limit - separator.length);
+  const half = Math.floor(available / 2);
+  let bodyCap;
+  let formCap;
+  if (formBlock.length <= half) {
+    formCap = formBlock.length;
+    bodyCap = available - formBlock.length;
+  } else if (body.length <= half) {
+    bodyCap = body.length;
+    formCap = available - body.length;
+  } else {
+    bodyCap = half;
+    formCap = available - half;
   }
-  if (!body) return formBlock;
-  const separator = formBlock ? "\n\n" : "";
-  const bodyCap = Math.max(0, limit - formBlock.length - separator.length);
+  const cutForm = trimToLine(formBlock, formCap);
   const cutBody = bodyCap > 0 ? trimToLine(body, bodyCap) : "";
-  return [cutBody, formBlock].filter(Boolean).join("\n\n");
+  return [cutBody, cutForm].filter(Boolean).join(separator);
+}
+
+// Section separators inside a translation source. The side panel joins several
+// sources (current page, attached files, ZIP entries) into ONE numbered-lines
+// translation; each section opens with a marker line of exactly this shape.
+// The markers are layout, not text to translate: translate-lines.js keeps them
+// as static lines (never numbered, never sent to the model, written back
+// verbatim as dividers in the translation), and background.js turns them into
+// the section list of the UNTRUSTED TRANSLATION SOURCE block.
+export const TRANSLATION_SECTION_MARKER_RE = /^===== (SELECTED TEXT|CURRENT PAGE|ATTACHMENT: .+|ZIP CONTENT: .+) =====$/;
+export function isTranslationSectionMarker(line) {
+  return typeof line === "string" && TRANSLATION_SECTION_MARKER_RE.test(line);
+}
+// A label never spans lines, so a multi-line name cannot forge a second marker.
+export function translationSectionMarker(label) {
+  return `===== ${String(label ?? "").replace(/[\r\n]+/g, " ")} =====`;
+}
+export function translationSectionMarkerLabel(line) {
+  return (typeof line === "string" && TRANSLATION_SECTION_MARKER_RE.exec(line))?.[1] || "";
 }
 
 // maxPageChars: cap on the current-page text sent with a request (about 4

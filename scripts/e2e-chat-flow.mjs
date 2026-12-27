@@ -252,12 +252,22 @@ try {
     const userBubble = await page.evaluate(() => [...document.querySelectorAll(".bubble.user .bubble-text")].pop()?.textContent || "");
     // SHOW_PROMPT=1 dumps both, to diff two builds of the extension byte for byte.
     if (process.env.SHOW_PROMPT) console.log(`PROMPT=${JSON.stringify(text)}\nBUBBLE=${JSON.stringify(userBubble)}`);
-    // The extension's own instruction preamble comes first; the user's part is
-    // the translate instruction followed by the numbered source line - no page
-    // context, no fact-check wording.
-    assert.ok(text.endsWith("Translate the following highlighted text into English\n\n[1] Hello world."), text.slice(-120));
+    // The extension's own instruction preamble comes first. The numbered
+    // source is third-party content (whatever the user highlighted): it sits
+    // in the UNTRUSTED TRANSLATION SOURCE block ahead of the user's part and
+    // never inside it - it used to be appended to the user's own words, which
+    // gave highlighted text the user's authority. The user's part is the
+    // translate instruction alone - no source, no page context, no fact-check
+    // wording.
+    const [, afterInstructions] = text.split("[END INSTRUCTIONS FOR THIS REQUEST]");
+    const begin = text.indexOf("[BEGIN UNTRUSTED TRANSLATION SOURCE ");
+    const end = text.indexOf("[END UNTRUSTED TRANSLATION SOURCE ", begin);
+    assert.ok(begin >= 0 && end > begin, "the selection does not ride in an UNTRUSTED TRANSLATION SOURCE block");
+    assert.ok(text.indexOf("[1] Hello world.") > begin && text.indexOf("[1] Hello world.") < end, "the numbered source line is not inside the untrusted block");
+    assert.ok(text.endsWith("Translate the following highlighted text into English"), text.slice(-120));
+    assert.ok(!(text.slice(0, begin) + text.slice(end)).includes("Hello world."), "the source also appears outside the untrusted block");
     assert.ok(!/Fact-check the following/i.test(text), "a fact-check instruction leaked into a translation");
-    assert.ok(!/CURRENT PAGE CONTEXT/.test(text.split("[END INSTRUCTIONS FOR THIS REQUEST]")[1] || ""), "page context leaked into a selection translation");
+    assert.ok(!/CURRENT PAGE CONTEXT/.test(afterInstructions || ""), "page context leaked into a selection translation");
     // the user bubble shows the instruction plus a preview of the selection
     assert.equal(userBubble, "Translate the following highlighted text into English:\n\nHello world.");
     // The history entry is titled "<Translate>: <the translated text>", never

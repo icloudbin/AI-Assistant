@@ -13,6 +13,11 @@ import {
   findModelIdByLabel,
   cutAtCodePointBoundary,
   truncatePageContextText,
+  splitPageContextFormFields,
+  stripFormFieldsSection,
+  isTranslationSectionMarker,
+  translationSectionMarker,
+  translationSectionMarkerLabel,
 } from "../models.js";
 
 // ---------- 1. Catalog integrity & constants ----------
@@ -108,6 +113,54 @@ assert.equal(cutAtCodePointBoundary("a😀b", 0), "", "zero limit returns empty 
 
   const formOnly = truncatePageContextText(hugeForm, 2000);
   assert.ok(formOnly.length <= 2000 && formOnly.startsWith("VISIBLE FORM FIELDS:\n"), "form-only text fits within cap");
+
+  // A small side donates its unused share: a short article next to a long form
+  // block must not leave half the budget unused (the old rule halved the form
+  // block whenever any body existed - 12,102 of 24,000 characters used).
+  const bigForm = "VISIBLE FORM FIELDS:\n" + Array.from({ length: 400 }, (_, i) => `- Field ${i}: ${"x".repeat(60)}`).join("\n");
+  const shortBodyCut = truncatePageContextText(`Short body.\n\n${bigForm}`, 24000);
+  assert.ok(shortBodyCut.length > 23000 && shortBodyCut.length <= 24000, `a short body leaves (almost) the whole budget to the form block (${shortBodyCut.length})`);
+  assert.ok(shortBodyCut.startsWith("Short body.\n\nVISIBLE FORM FIELDS:\n"), "the short body survives ahead of the form block");
+
+  // Two large sides split the budget evenly, and neither can crowd the other out.
+  const evenCut = truncatePageContextText(`${body.trimEnd()}\n\n${bigForm}`, 24000);
+  const evenParts = evenCut.split("\n\nVISIBLE FORM FIELDS:\n");
+  assert.equal(evenParts.length, 2, "both sides are kept");
+  assert.ok(evenParts[0].length >= 11900 && evenParts[1].length >= 11900, `each large side keeps about half (${evenParts[0].length} / ${evenParts[1].length})`);
+  assert.ok(evenCut.length <= 24000, "the even split fits within cap");
+
+  // A large body next to a small form block keeps the whole block.
+  const tinyFormCut = truncatePageContextText(`${body.trimEnd()}\n\nVISIBLE FORM FIELDS:\n- Status: Submitted`, 24000);
+  assert.ok(tinyFormCut.endsWith("VISIBLE FORM FIELDS:\n- Status: Submitted") && tinyFormCut.length <= 24000, "a tiny form block is never cut");
+}
+
+// ---------- 7. Form-fields block splitting / stripping ----------------------
+{
+  const form = "VISIBLE FORM FIELDS:\n- Account reference: FORMVALUE_MARK";
+  assert.equal(stripFormFieldsSection(`Article text.\n\n${form}`), "Article text.", "the form-fields block is removed, the article stays");
+  assert.equal(stripFormFieldsSection(form), "", "a form-only page has no article left");
+  assert.equal(stripFormFieldsSection("Plain page text without form fields."), "Plain page text without form fields.", "text without the block is returned unchanged");
+  assert.equal(stripFormFieldsSection(""), "", "empty text stays empty");
+  // A page that merely QUOTES the header without a field line is page content.
+  const quoted = "The extractor prints VISIBLE FORM FIELDS:\nwhen a form is present.";
+  assert.equal(stripFormFieldsSection(quoted), quoted, "a quoted header without a field line is not a form block");
+  assert.deepEqual(splitPageContextFormFields(`Body.\n\n${form}`), { body: "Body.", formBlock: form }, "split returns both parts");
+  assert.deepEqual(splitPageContextFormFields("Body only."), { body: "Body only.", formBlock: "" }, "no block means an empty formBlock");
+}
+
+// ---------- 8. Translation source section markers ---------------------------
+{
+  assert.ok(isTranslationSectionMarker("===== CURRENT PAGE ====="), "page marker recognised");
+  assert.ok(isTranslationSectionMarker("===== SELECTED TEXT ====="), "selection marker recognised");
+  assert.ok(isTranslationSectionMarker("===== ATTACHMENT: notes.txt ====="), "attachment marker recognised");
+  assert.ok(isTranslationSectionMarker("===== ZIP CONTENT: a.zip / b.txt ====="), "ZIP entry marker recognised");
+  assert.equal(translationSectionMarkerLabel("===== ATTACHMENT: notes.txt ====="), "ATTACHMENT: notes.txt", "the label is the text between the decorations");
+  assert.ok(!isTranslationSectionMarker("===== CURRENT PAGE ===== extra"), "trailing text disqualifies a marker");
+  assert.ok(!isTranslationSectionMarker("text ===== ATTACHMENT: notes.txt ====="), "leading text disqualifies a marker");
+  assert.ok(!isTranslationSectionMarker("===== ATTACHMENT: two\nlines ====="), "a label can never span lines");
+  assert.ok(!isTranslationSectionMarker("===== SOMETHING ELSE ====="), "an unknown section kind is ordinary text");
+  assert.equal(translationSectionMarker("ATTACHMENT: a.txt"), "===== ATTACHMENT: a.txt =====", "the builder produces the recognised shape");
+  assert.equal(isTranslationSectionMarker(translationSectionMarker("ZIP CONTENT: a.zip / b.txt")), true, "builder and recogniser agree");
 }
 
 console.log("OK: models.js — catalog integrity, vision capability flags, aliases, strict & tolerant lookups, surrogate-safe cuts.");

@@ -1,6 +1,20 @@
 # Changelog
 
-fix/privacy-translation-ci-20261226
+## Keep translation sources untrusted and make "Read current page" off strict for Fact Check (v1.10.201)
+
+- The numbered lines of a selection translation - highlighted text, text typed in the question box, or the current page merged with attached text files - travel in the request's `UNTRUSTED TRANSLATION SOURCE` block, with the boundary rules and a translation-source instruction. They used to be appended to the user's own words, outside every boundary.
+- Section markers of a multi-source translation (`===== CURRENT PAGE =====`, `===== ATTACHMENT: … =====`) are layout: static lines that are never numbered, never sent to the model and never translated. They come back verbatim as dividers, the block header lists the sections with their `[n]` ranges, and the conversation title is taken from the first source's text instead of the marker.
+- Translate with both an image and a text source: the image is no longer sent next to a question claiming it is the source. An image is the source only when there is no text source; otherwise it is left out and the panel says so.
+- A quick action reads the page, and Fact Check reads the page selection, only if the box was on when the button was clicked and is still on when the request is built. Turning the box off while the selection is being read now continues as a page-off request with the scoped prompt and the question-box claim; the selection is discarded. Previously the selection could still be read after the box was unchecked, and the request went out with a page-oriented prompt and no page.
+- The box is checked once more right before the page is captured. Switched off in between by another panel window or a settings import, the page is not read for that request and a selection read earlier is not passed on.
+- With the box off and nothing supplied (no question, no attachment), a quick action no longer sends an instruction without content; it shows a notice instead.
+- Typed form values never reach a Fact Check: the content script leaves the `VISIBLE FORM FIELDS` block out of a Fact Check capture - on every attempt, including the capture repeated when the page changes while it is being read - and the worker strips it again before any claim is mined or the page text reaches the model. The Explain search query is built without it too.
+- Form-field extraction excludes more sensitive controls: one-time codes and PINs, card security codes, captcha and security answers (by field name or label, in English, Chinese, French, Spanish and Japanese), the form's own `autocomplete` attribute, password-manager ignore markers, search inputs, and numeric fields of at most six characters.
+- The privacy policy and the feature notes now disclose that values typed into the page's visible form fields are read with the page.
+- The form-fields block is read once per capture (it was read twice on pages without text), and visibility costs one style query per control instead of two.
+- `truncatePageContextText` shares the budget between the article and the form-fields block fairly: each side gets what it needs, and a small side leaves its unused share to the other. The block used to be capped at half the budget whenever any article text existed, leaving up to half of a model's page budget unused on form-heavy pages.
+- `truncatedByLength` describes one attempt again: after one translation batch was cut by the output limit, an empty reply from a later batch is reported as an empty response, not as cut by the limit.
+- Added unit, Playwright E2E and side-panel Python regression tests; build bumped to 1.10.201.
 
 ## Stabilize Chromium clipboard regression test (v1.10.200)
 

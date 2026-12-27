@@ -1,5 +1,5 @@
 // sidepanel/sidepanel.js —— Fixed version: no trailing spaces; keeps import "../models.js"; API Key configuration moved to Settings
-import { MODELS, MAX_PAGE_CONTEXT_CHARS, findModelById, findKnownModel, resolveModelId, findModelIdByLabel, modelSupportsVision, cutAtCodePointBoundary } from "../models.js";
+import { MODELS, MAX_PAGE_CONTEXT_CHARS, findModelById, findKnownModel, resolveModelId, findModelIdByLabel, modelSupportsVision, cutAtCodePointBoundary, translationSectionMarker } from "../models.js";
 import {
   HISTORY_STORAGE_KEY,
   HISTORY_GENERATION_STORAGE_KEY,
@@ -1345,7 +1345,10 @@ function withDeadline(promise, ms) {
   });
 }
 
-async function getActivePageContext(retryCount = 0, format = null, excludeComments = false) {
+// `excludeComments` / `excludeFormFields`: extractor options for a Fact Check
+// capture (see content.js) - the article without the discussion under it, and
+// without the values the user typed into the page's form fields.
+async function getActivePageContext(retryCount = 0, format = null, excludeComments = false, excludeFormFields = false) {
   const tab = await getCurrentActiveTab();
   if (!tab?.id) return null;
   const initialTabId = tab.id;
@@ -1403,7 +1406,7 @@ async function getActivePageContext(retryCount = 0, format = null, excludeCommen
     // frame), two frames were listening: the iframe's (usually empty)
     // extraction could answer first, making every later page read of that
     // tab fail its hasExtractedPageContent check and end as "capture failed".
-    chrome.tabs.sendMessage(initialTabId, { type: "EXTRACT_PAGE_CONTENT", format, excludeComments }, { frameId: 0 }, (value) => {
+    chrome.tabs.sendMessage(initialTabId, { type: "EXTRACT_PAGE_CONTENT", format, excludeComments, excludeFormFields }, { frameId: 0 }, (value) => {
       clearTimeout(timer);
       if (chrome.runtime.lastError) { settle(null); return; }
       settle(value || null);
@@ -1439,7 +1442,7 @@ async function getActivePageContext(retryCount = 0, format = null, excludeCommen
       // active page. This prevents a slow content-script response from a
       // previous tab/navigation being attached to the next request.
       if (currentTab?.id !== initialTabId || String(currentTab.url || "") !== initialUrl) {
-        return retryCount < 2 ? getActivePageContext(retryCount + 1, format, excludeComments) : null;
+        return retryCount < 2 ? getActivePageContext(retryCount + 1, format, excludeComments, excludeFormFields) : null;
       }
       return makeContext(data);
     }
@@ -1463,7 +1466,7 @@ async function getActivePageContext(retryCount = 0, format = null, excludeCommen
     }
     if (readyState && readyState !== "complete" && retryCount < 2) {
       await new Promise((resolve) => setTimeout(resolve, 700));
-      return getActivePageContext(retryCount + 1, format, excludeComments);
+      return getActivePageContext(retryCount + 1, format, excludeComments, excludeFormFields);
     }
   } catch (err) {
     console.debug("[AI Assistant] Content script unavailable:", err);
@@ -3410,20 +3413,28 @@ function gatePageSend(_kind, forcedIncludePageContext) {
   return pageReadingEnabled;
 }
 
-function buildTranslationAttachmentBlocks(items) {
-  const blocks = [];
+// The text attachments of a translation as sections: one per text file, one per
+// ZIP entry. Each section opens with a marker line (translationSectionMarker in
+// models.js). The marker is LAYOUT: the line translator keeps it verbatim
+// between the translated sections and never sends it to the model, and
+// background.js turns the markers into the section list of the UNTRUSTED
+// TRANSLATION SOURCE block. (Until v1.10.200 the markers were ordinary text:
+// the model translated "===== CURRENT PAGE =====" into the reply and they
+// leaked into the conversation title.)
+function translationAttachmentSections(items) {
+  const sections = [];
   for (const item of Array.isArray(items) ? items : []) {
     if (item?.kind === "text" && typeof item.text === "string" && item.text.trim()) {
-      blocks.push(`===== ATTACHMENT: ${item.name || "unnamed"} =====\n${item.text}`);
+      sections.push({ label: `ATTACHMENT: ${item.name || "unnamed"}`, text: item.text });
     } else if (item?.kind === "zip" && Array.isArray(item.entries)) {
       for (const entry of item.entries) {
         if (typeof entry?.text === "string" && entry.text.trim()) {
-          blocks.push(`===== ZIP CONTENT: ${item.name || "unnamed"} / ${entry.name || "unnamed"} =====\n${entry.text}`);
+          sections.push({ label: `ZIP CONTENT: ${item.name || "unnamed"} / ${entry.name || "unnamed"}`, text: entry.text });
         }
       }
     }
   }
-  return blocks;
+  return sections;
 }
 
 async function handleSubmit(e, forcedQuestion = null, forcedIncludePageContext = null, forcedDisplayQuestion = null, factCheck = false, factCheckSelectedText = "", noWebResearch = false, includePageImages = false, forceWebResearch = false, translateMode = false, translateSource = null, translateSourceFormat = "text", translateSourceTruncated = false, translateTarget = null, isolateHistory = false) {
@@ -3468,10 +3479,28 @@ async function handleSubmit(e, forcedQuestion = null, forcedIncludePageContext =
   }
 
   const selectedModel = getSelectedModel();
+  // Translate decides its source before anything is cleared. With no text
+  // source, attached images ARE the source (the text inside them is read and
+  // translated; the page is not). With a text source - a selection, text typed
+  // in the question box, or a text/ZIP attachment - the numbered-lines protocol
+  // translates that text, and it has no lines for text that lives inside an
+  // image: such an image cannot take part. It used to be sent anyway, next to
+  // a question saying "the source is in the image" while the numbered lines
+  // were the attachment's text.
+  const readyNow = attachments.filter((a) => a.status === "ready");
+  const readyImagesNow = readyNow.filter((a) => a.kind === "image" && a.dataUrl);
+  const translateTextSections = translateMode === true ? translationAttachmentSections(readyNow) : [];
+  const translateImageSource = translateMode === true
+    && !(typeof translateSource === "string" && translateSource.trim())
+    && readyImagesNow.length > 0
+    && translateTextSections.length === 0;
+  const translateImagesUnused = translateMode === true && !translateImageSource && readyImagesNow.length > 0;
   // Text-only models (GPT-OSS) reject any request containing an image part with
   // an HTTP 400. Say so up front, before anything is cleared or locked, so the
   // draft and attachments are kept and the user can switch model or remove them.
-  if (!modelSupportsVision(selectedModel) && attachments.some((a) => a.status === "ready" && a.kind === "image")) {
+  // (An image that Translate is going to leave out is not sent, so it cannot
+  // trigger this.)
+  if (!modelSupportsVision(selectedModel) && readyImagesNow.length > 0 && !translateImagesUnused) {
     addBubble("error", t(currentLang, "error_modelNoImages_template", { model: selectedModel.label }));
     return;
   }
@@ -3557,13 +3586,11 @@ async function handleSubmit(e, forcedQuestion = null, forcedIncludePageContext =
     // images": a dropped image + a visual-heavy page + the screenshot).
     const userImageCount = readyAttachments.filter((a) => a.kind === "image" && a.dataUrl).length;
     let translationSourceIncludesAttachments = false;
-    // Dropped image(s) + the Translate quick action with no selection: the
-    // image is the translation source. The page is not the source (the user
-    // did not ask to translate the page), and the numbered-lines protocol has
-    // nothing to number for text that lives inside an image.
-    const translateImageSource = translateMode === true
-      && !(typeof translateSource === "string" && translateSource.trim())
-      && userImageCount > 0;
+    // `translateImageSource` (decided before anything was cleared, with the
+    // attachments that are ready now): dropped image(s) + the Translate quick
+    // action with no text source - the image is the translation source, the
+    // page is not, and the numbered-lines protocol has nothing to number for
+    // text that lives inside an image.
     // Dropped/attached image(s) + the Fact Check quick action: the user wants
     // to fact-check the claims/meaning expressed in the attached image(s) only,
     // independent of the active webpage/web form and independent of earlier
@@ -3577,7 +3604,16 @@ async function handleSubmit(e, forcedQuestion = null, forcedIncludePageContext =
       // Above the user message, like every other pre-send condition.
       addBubble("notice", t(currentLang, "questionTruncatedNotice_template", { max: String(MAX_QUESTION_CHARS) }));
     }
+    if (translateImagesUnused) {
+      // Said, not done silently: the image stays out of a translation whose
+      // source is text (see translateImagesUnused above).
+      addBubble("notice", t(currentLang, "sp_notice_translateImagesNotTranslated"));
+    }
     userBubble = addBubble("user", displayContent);
+    // The conversation title takes its excerpt from the first source's TEXT.
+    // (The merged translation source opens each section with a marker line
+    // such as "===== CURRENT PAGE =====", which must not become the title.)
+    let translationTitleSource = null;
     // `content` is only what the user typed; the files ride along as structured data.
     const baseQuestionForApi = questionForRequest || "Please analyze the attached files.";
     pushedMessage = createMessage({ role: "user", content: baseQuestionForApi, ...(attachmentList.length ? { attachments: attachmentList } : {}), displayContent, modelLabel: "" }, history);
@@ -3628,6 +3664,16 @@ async function handleSubmit(e, forcedQuestion = null, forcedIncludePageContext =
     }
 
     let pageContext = null;
+    // The checkbox has the last word on every page read. It was on when
+    // sendPage was decided above, but the question has been saved since; a box
+    // switched off in that window (another panel window, a settings import -
+    // both arrive through storage.onChanged) must still cost no page read.
+    if (sendPage && !pageReadingEnabled) {
+      sendPage = false;
+      // A selection read for this Fact Check is page data as well: it was read
+      // while the box was on, and is not passed on once the box is off.
+      factCheckSelectedText = "";
+    }
     if (sendPage && !imageOnlyQuickAction) {
       // Capture the page at the moment the user submits the request. The API
       // request must never reuse the page context shown or captured earlier.
@@ -3639,6 +3685,11 @@ async function handleSubmit(e, forcedQuestion = null, forcedIncludePageContext =
         // characters that blow free-tier token limits and dig false claims out
         // of the replies. The extractor keeps the main post / drops comment
         // sections for this capture only (see content.js excludeComments).
+        // It also leaves out the form-fields block: a Fact Check skips the
+        // privacy filter and turns page sentences into Tavily queries, and
+        // those values are what the USER typed into the page (see content.js
+        // excludeFormFields; background.js strips the block again regardless).
+        factCheck === true,
         factCheck === true,
       );
       if (isCancelled()) {
@@ -3665,19 +3716,28 @@ async function handleSubmit(e, forcedQuestion = null, forcedIncludePageContext =
     }
 
     const pageContextValid = !!pageContext && !pageContext.captureFailed;
-    if (translateMode === true) {
-      const attachmentBlocks = buildTranslationAttachmentBlocks(readyAttachments);
-      if (attachmentBlocks.length) {
-        const primarySource = typeof translateSource === "string" && translateSource.trim()
-          ? `===== SELECTED TEXT =====\n${translateSource}`
-          : pageContextValid && typeof pageContext.text === "string" && pageContext.text.trim()
-            ? `===== CURRENT PAGE =====\n${pageContext.text}`
-            : "";
-        translateSource = [primarySource, ...attachmentBlocks].filter(Boolean).join("\n\n");
-        if (pageContextValid && pageContext.format === "markdown") translateSourceFormat = "markdown";
-        translateSourceTruncated = translateSourceTruncated || pageContext?.truncated === true;
-        translationSourceIncludesAttachments = true;
-      }
+    if (translateMode === true && translateTextSections.length) {
+      // The page (or the selection / question-box text) and every attached text
+      // file are translated as ONE numbered-lines document. Each source opens
+      // with a marker line: layout that is kept verbatim between the translated
+      // sections and never sent to the model (models.js
+      // TRANSLATION_SECTION_MARKER_RE). background.js delivers the whole source
+      // inside the UNTRUSTED TRANSLATION SOURCE block; the text attachments are
+      // removed from the structured payload below so nothing is sent twice.
+      const hasPrimaryText = typeof translateSource === "string" && !!translateSource.trim();
+      const primaryText = hasPrimaryText
+        ? translateSource
+        : pageContextValid && typeof pageContext.text === "string" && pageContext.text.trim()
+          ? pageContext.text
+          : "";
+      translateSource = [
+        primaryText ? `${translationSectionMarker(hasPrimaryText ? "SELECTED TEXT" : "CURRENT PAGE")}\n${primaryText}` : "",
+        ...translateTextSections.map((section) => `${translationSectionMarker(section.label)}\n${section.text}`),
+      ].filter(Boolean).join("\n\n");
+      translationTitleSource = primaryText || translateTextSections[0].text;
+      if (pageContextValid && pageContext.format === "markdown") translateSourceFormat = "markdown";
+      translateSourceTruncated = translateSourceTruncated || pageContext?.truncated === true;
+      translationSourceIncludesAttachments = true;
     }
     // The translation title's source excerpt: for a selection translation the
     // highlighted text is known right away; for a whole-page translation it is
@@ -3688,9 +3748,11 @@ async function handleSubmit(e, forcedQuestion = null, forcedIncludePageContext =
     if (translateMode === true && convo.title === t(currentLang, "quickTranslate_button")) {
       const titleWithSource = translationTopicTitle(
         t(currentLang, "quickTranslate_button"),
-        (typeof translateSource === "string" && translateSource.trim())
-          ? translateSource
-          : (pageContextValid ? pageContext.text || "" : ""),
+        translationTitleSource !== null
+          ? translationTitleSource
+          : (typeof translateSource === "string" && translateSource.trim())
+            ? translateSource
+            : (pageContextValid ? pageContext.text || "" : ""),
       );
       if (titleWithSource !== convo.title) {
         convo.title = titleWithSource;
@@ -3816,9 +3878,15 @@ function stripPageDerivedHistory(messages) {
     // Markdown sources are shown rendered (headings, lists, tables, links);
     // plain sources keep their exact whitespace.
     pendingPlainReply = translateMode === true && !(translateSource ? translateSourceFormat === "markdown" : pageContextValid && pageContext.format === "markdown");
-    const attachmentsForRequest = translateMode === true && translationSourceIncludesAttachments
-      ? attachmentList.filter((item) => item.kind === "image")
-      : attachmentList;
+    // An image that cannot take part in a text-sourced translation is neither
+    // sent nor announced (see translateImagesUnused). A text source merged from
+    // attachments keeps only the image stubs: its text attachments now travel
+    // in translateSource, inside the UNTRUSTED TRANSLATION SOURCE block.
+    let attachmentsForRequest = attachmentList;
+    if (translateImagesUnused) attachmentsForRequest = attachmentsForRequest.filter((item) => item.kind !== "image");
+    if (translateMode === true && translationSourceIncludesAttachments) {
+      attachmentsForRequest = attachmentsForRequest.filter((item) => item.kind === "image");
+    }
     const pageIncludedSeparately = sendPage && !imageOnlyQuickAction
       && !(translateMode === true && typeof translateSource === "string" && translateSource.trim());
     const askMessage = {
@@ -3843,7 +3911,7 @@ function stripPageDerivedHistory(messages) {
         // are self-contained and never carry prior history.
         history: (factCheck === true || translateMode === true || isolateHistory === true) ? [] : historyForApi,
         images: [
-          ...readyAttachments.filter((a) => a.kind === "image" && a.dataUrl).map((a) => ({ name: a.name, dataUrl: a.dataUrl })),
+          ...readyAttachments.filter((a) => a.kind === "image" && a.dataUrl && !translateImagesUnused).map((a) => ({ name: a.name, dataUrl: a.dataUrl })),
           ...automaticPageImages,
           ...(pageScreenshot ? [pageScreenshot] : []),
         ],
@@ -4108,7 +4176,7 @@ async function runQuickPageAction(apiPromptKey, displayPromptKey, factCheck = fa
   if (isStreaming) return;
   // Snapshot the checkbox at click time. Quick actions must not silently
   // override the user's page-reading choice while asynchronous settings load.
-  const includeCurrentPage = pageReadingEnabled;
+  const clickedWithPage = pageReadingEnabled;
   const lang = currentLang || await getStoredLanguage();
   // The Translate button targets the "Preferred Translation Language" setting;
   // the API prompt names the language in English, the visible bubble in the UI language.
@@ -4117,7 +4185,41 @@ async function runQuickPageAction(apiPromptKey, displayPromptKey, factCheck = fa
   const composerQuestion = questionInput.value.trim();
   const hasReadyUserImage = attachments.some((a) => a.status === "ready" && a.kind === "image" && a.dataUrl);
   const hasReadyTextAttachment = attachments.some((a) => a.status === "ready" && (a.kind === "text" || a.kind === "zip"));
+  const isReadingAttachment = attachments.some((a) => a.status === "reading");
   const factCheckImageMode = factCheck === true && hasReadyUserImage;
+  // "Read current page" is a strict source boundary for a quick action. The
+  // page - and its selection - is read only while the box is ON, and only if
+  // it was on when the button was clicked AND is still on now: a box the user
+  // unchecked during the awaits above never costs a page read, and a choice
+  // that loads late never turns the page on behind the user's back. (handleSubmit
+  // and background.js each check the box again on their own.)
+  let includeCurrentPage = clickedWithPage && pageReadingEnabled;
+  // With the box off the action works on what the user supplied. With nothing
+  // supplied there is nothing to do: say so instead of sending an instruction
+  // without content - Summarize or Explain got a prompt about no page at all,
+  // and Translate went out as a translation with no source. A file that is
+  // still reading is left to handleSubmit, which says so itself.
+  if (!includeCurrentPage && !composerQuestion && !hasReadyUserImage && !hasReadyTextAttachment && !isReadingAttachment) {
+    addBubble("notice", t(lang, "sp_notice_quickActionNoInput"));
+    return;
+  }
+  // Fact Check may read a highlighted claim only from a page it is allowed to
+  // read: the selection is requested only while the box is on. With the box
+  // off its sole textual input is the question box.
+  let factCheckSelectedText = "";
+  if (factCheck && !factCheckImageMode && !isReadingAttachment && includeCurrentPage) {
+    factCheckSelectedText = await getActivePageSelection();
+    if (!pageReadingEnabled) {
+      // The box was turned off while the selection was being read: the request
+      // continues exactly as a page-off Fact Check. The selection is discarded
+      // and never passed on; the question box stands in as the claim.
+      includeCurrentPage = false;
+      factCheckSelectedText = "";
+    }
+  }
+  if (!includeCurrentPage && factCheck && !factCheckImageMode && !isReadingAttachment) {
+    factCheckSelectedText = composerQuestion;
+  }
   // With page reading disabled, Explain must not bypass the automatic
   // web-research opt-out or send its canned instruction boilerplate to Tavily.
   const explainImageMode = !includeCurrentPage && apiPromptKey === "quickExplain_prompt" && hasReadyUserImage;
@@ -4162,18 +4264,6 @@ async function runQuickPageAction(apiPromptKey, displayPromptKey, factCheck = fa
     displayPrompt = `${t(lang, displayPromptKey.replace(/_prompt$/, "_button"))}\n\n${composerQuestion}`;
   }
 
-  // Fact Check may read a highlighted claim only when page reading is enabled.
-  // With the checkbox off, its sole textual input is the question box.
-  const isReadingAttachment = attachments.some((a) => a.status === "reading");
-  let factCheckSelectedText = "";
-  if (factCheck && !factCheckImageMode && !isReadingAttachment) {
-    factCheckSelectedText = includeCurrentPage
-      ? await getActivePageSelection()
-      : composerQuestion;
-  }
-  // If the user turns page reading off while the selection request is in
-  // flight, discard that result before constructing the AI request.
-  if (includeCurrentPage && !pageReadingEnabled) factCheckSelectedText = "";
   await handleSubmit(
     null,
     apiPrompt,

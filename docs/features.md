@@ -31,6 +31,20 @@ Fact Check can optionally use Tavily Search to retrieve current web evidence bef
 
 Configure the Tavily Search API key in Settings; Fact Check then uses it automatically (there is no separate Fact Check toggle). Tavily currently provides a free monthly API-credit allowance; advanced search consumes more credits than basic search, so this implementation uses basic search for the bounded Fact Check workflow.
 
+## Page context includes visible form fields (v1.10.194)
+
+When "Read current page" is checked, the extracted page text ends with a `VISIBLE FORM FIELDS` block: the values currently entered in the page's visible form controls (text inputs, text areas, selected options, checked boxes, editable rich-text boxes), each with its label. It exists so that a question about a form the user is filling in can be answered.
+
+Never captured: password, hidden, file and button controls; one-time codes and PINs, card security codes, captcha and security answers (recognised by control type, by an autocomplete token on the control or on its form, by what the field is called - name, id, label, placeholder - and by a password manager's "ignore" marker); and search boxes. A numeric field of at most six characters is taken for a PIN or one-time code. The block is bounded (100 lines, 20,000 characters) and shares the page budget with the article text: `truncatePageContextText` in `models.js` gives each side what it needs and splits the rest evenly when both are large.
+
+Form fields are never part of a Fact Check: a Fact Check skips the privacy filter and turns page sentences into Tavily queries, and these values are what the user typed, not what the page published. The content script leaves the block out of a Fact Check capture, `background.js` strips it again before any claim is mined (`stripFormFieldsSection`), and the Explain search query is built from the page text without it. For every other request the block is ordinary page text for the privacy filter. With the checkbox unchecked nothing from the page is read, form fields included; a quick action then works on the question box and attachments only, and says so when there is nothing to work on.
+
+## Translation sources and the untrusted boundary
+
+Translate sends its source as numbered lines and rebuilds the layout in code (`translate-lines.js`). When text files or ZIP entries are attached, the current page (or the selected text) and every attached text are translated as one document: each source opens with a marker line such as `===== ATTACHMENT: notes.txt =====`. The markers are layout - `prepareLineTranslation` keeps them as static lines, so they are never numbered, never sent to the model and never translated; they come back verbatim as dividers between the translated sections, and the conversation title is taken from the first source's text.
+
+The numbered lines of a selection translation (highlighted text, text typed in the question box, or the merged page-and-attachments source) are third-party content. They travel in the request's `UNTRUSTED TRANSLATION SOURCE` block - the same random per-request boundary id as the page data and attachment blocks, with the boundary rules and a translation-source instruction - never appended to the user's own words. A header inside the block lists the sections with their `[n]` line ranges (`[1]-[12] CURRENT PAGE; [13]-[20] ATTACHMENT: notes.txt`), so the model still knows where a file begins. An attached image cannot take part in a text-sourced translation: it is not sent, and the panel says so. Images are the source only when no text source exists.
+
 ## Privacy filter: credential coverage and known gaps
 
 The privacy filter (`privacy/pii-filter.js`) is pattern based: it is a safety net, not a guarantee. For credentials it recognises two kinds of shape.
