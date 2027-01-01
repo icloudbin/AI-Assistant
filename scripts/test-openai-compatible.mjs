@@ -4,7 +4,7 @@
 // integration-tested in the browser; here the shared machinery is driven
 // with synthetic Response bodies. Run:  node scripts/test-openai-compatible.mjs
 import assert from "node:assert/strict";
-import { readSse, openAICompatibleStreamError, providerHttpError, extractOpenAIDelta, fetchWithHeadersTimeout, streamGroq, streamDeepSeek, readBoundedText, isModelUnavailableError, classifyProviderFailure, STREAM_MAX_BYTES, STREAM_MAX_REASONING_CHARS } from "../providers/openai-compatible.js";
+import { readSse, openAICompatibleStreamError, providerHttpError, extractOpenAIDelta, fetchWithHeadersTimeout, streamGroq, streamDeepSeek, streamNvidia, readBoundedText, isModelUnavailableError, classifyProviderFailure, STREAM_MAX_BYTES, STREAM_MAX_REASONING_CHARS } from "../providers/openai-compatible.js";
 // Namespace import for the Retry-After parser, so a build without it fails
 // the first assertion below instead of crashing the whole file at load time.
 import * as provider from "../providers/openai-compatible.js";
@@ -704,6 +704,41 @@ assert.equal(openAICompatibleStreamError({ error: { code: 500 } }), '{"code":500
   } finally {
     globalThis.fetch = originalFetch;
     delete globalThis.chrome;
+  }
+}
+
+// ---------- NVIDIA NIM: all catalog models route to the hosted endpoint ----------
+{
+  const originalFetch = globalThis.fetch;
+  const originalChrome = globalThis.chrome;
+  const captured = [];
+  globalThis.fetch = async (url, init) => {
+    captured.push({ url, init });
+    const { resp } = sse(['data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\\n\\ndata: [DONE]\\n\\n']);
+    return { ...resp, ok: true, status: 200, headers: { get: (name) => String(name).toLowerCase() === "content-type" ? "text/event-stream" : null } };
+  };
+  globalThis.chrome = { storage: { local: { get: async () => ({ nvidiaApiKey: " nv_test_key " }) } } };
+  try {
+    const nvidiaModels = MODELS.filter((m) => m.provider === "nvidia");
+    assert.equal(nvidiaModels.length, 3, "all three NVIDIA models are exercised");
+    for (const model of nvidiaModels) {
+      const ctx = makeCtx();
+      ctx.safePost = () => {};
+      await streamNvidia(model, "question", null, [], [], ctx);
+      const { url, init } = captured[captured.length - 1];
+      assert.equal(url, "https://integrate.api.nvidia.com/v1/chat/completions", `[${model.id}] NVIDIA NIM endpoint`);
+      assert.equal(init.method, "POST", `[${model.id}] POST request`);
+      assert.equal(init.headers.Authorization, "Bearer nv_test_key", `[${model.id}] NVIDIA key is trimmed`);
+      const body = JSON.parse(init.body);
+      assert.equal(body.model, model.apiModel, `[${model.id}] correct model ID`);
+      assert.equal(body.stream, true, `[${model.id}] streaming enabled`);
+      assert.equal(body.max_tokens, model.maxOutputTokens, `[${model.id}] model-specific output cap sent`);
+      assert.ok(Array.isArray(body.messages) && body.messages[0].role === "system", `[${model.id}] message list constructed`);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalChrome === undefined) delete globalThis.chrome;
+    else globalThis.chrome = originalChrome;
   }
 }
 
