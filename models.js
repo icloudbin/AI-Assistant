@@ -135,6 +135,11 @@ export function translationSectionMarkerLabel(line) {
 // dynamically clamps max_completion_tokens to the advertised OTPM Limit when
 // an admission 429 occurs.
 export const DEFAULT_MAX_PAGE_CHARS = MAX_PAGE_CONTEXT_CHARS;
+// Every provider accepted by the background request router. Keep this list in sync
+// with the dispatch branches below; test-models.mjs asserts every catalog model
+// belongs to this set so a newly added provider cannot be silently rejected.
+export const SUPPORTED_PROVIDERS = Object.freeze(["deepseek", "groq", "nvidia"]);
+
 export const MODELS = [
   { id: "deepseek-flash", label: "DeepSeek V4.1 Flash", provider: "deepseek", apiModel: "deepseek-flash", thinking: "enabled", maxPageChars: MAX_PAGE_CONTEXT_CHARS },
   { id: "groq-gpt-oss-120b", label: "Groq: GPT-OSS 120B", provider: "groq", apiModel: "openai/gpt-oss-120b", vision: false, maxOutputTokens: 65536, maxPageChars: 24000 },
@@ -148,10 +153,10 @@ export const MODELS = [
   { id: "groq-gpt-oss-20b", label: "Groq: GPT-OSS 20B", provider: "groq", apiModel: "openai/gpt-oss-20b", vision: false, maxOutputTokens: 65536, maxPageChars: 24000 },
   // NVIDIA API Catalog currently marks both models as available on a free hosted endpoint.
   // Keep a conservative page budget until the user's own free-tier limits are measured.
-  { id: "nvidia-nemotron-3.5-lightning-30b", label: "NVIDIA: Nemotron 3.5 Lightning 30B", provider: "nvidia", apiModel: "nvidia/nemotron-3.5-lightning-30b-a3b", vision: false, preview: true, maxPageChars: 24000 },
-  { id: "nvidia-nemotron-3.5-super-vl-120b", label: "NVIDIA: Nemotron 3.5 Super VL 120B", provider: "nvidia", apiModel: "nvidia/nemotron-3.5-super-vl-120b-a12b", preview: true, maxPageChars: 24000 },
+  { id: "nvidia-nemotron-3.5-lightning-30b", label: "NVIDIA: Nemotron 3.5 Lightning 30B", provider: "nvidia", apiModel: "nvidia/nemotron-3.5-lightning-30b-a3b", vision: false, preview: true, maxOutputTokens: 32768, maxPageChars: 24000 },
+  { id: "nvidia-nemotron-3.5-super-vl-120b", label: "NVIDIA: Nemotron 3.5 Super VL 120B", provider: "nvidia", apiModel: "nvidia/nemotron-3.5-super-vl-120b-a12b", preview: true, maxOutputTokens: 131072, maxPageChars: 24000 },
   // NVIDIA-hosted free endpoint; uses the existing NVIDIA NIM API key.
-  { id: "nvidia-glm-5.3-flash", label: "NVIDIA NIM: GLM-5.3-Flash", provider: "nvidia", apiModel: "z-ai/glm-5.3-flash", preview: true, maxPageChars: 24000 },
+  { id: "nvidia-glm-5.3-flash", label: "NVIDIA NIM: GLM-5.3-Flash", provider: "nvidia", apiModel: "z-ai/glm-5.3-flash", preview: true, maxOutputTokens: 8192, maxPageChars: 24000 },
 ];
 
 // UI helper: tolerant lookup. Resolves legacy IDs and falls back to the default
