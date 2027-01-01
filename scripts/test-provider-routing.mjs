@@ -17,6 +17,6 @@ for (const model of MODELS) {
 let called=false;
 await dispatchProvider(findKnownModel("nvidia-nemotron-3.5-super-vl-120b"),"q",null,[],[{dataUrl:"data:image/png;base64,AA=="}],{}, {nvidia:async()=>{called=true;}});
 assert.equal(called,true);
-await assert.rejects(() => dispatchProvider(findKnownModel("nvidia-nemotron-3.5-lightning-30b"),"q",null,[],[{dataUrl:"data:image/png;base64,AA=="}],{}, {nvidia:async()=>{throw Error("must not run");}}),/does not support image input/);
-await assert.rejects(() => dispatchProvider({provider:"retired"},"q",null,[],[],{},{}),/Unsupported provider/);
+assert.throws(() => dispatchProvider(findKnownModel("nvidia-nemotron-3.5-lightning-30b"),"q",null,[],[{dataUrl:"data:image/png;base64,AA=="}],{}, {nvidia:async()=>{throw Error("must not run");}}),/does not support image input/);
+assert.throws(() => dispatchProvider({provider:"retired"},"q",null,[],[],{},{}),/Unsupported provider/);
 console.log("OK: provider registry and production dispatcher route every catalog model and enforce vision capability.");
