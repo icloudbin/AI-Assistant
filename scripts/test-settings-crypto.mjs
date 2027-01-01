@@ -12,6 +12,7 @@ import {
 const sampleSecrets = {
   apiKey: "sk-test-deepseek-1234567890",
   groqApiKey: "gsk_test_groq_0987654321",
+  nvidiaApiKey: "nvapi-test-nvidia-1234567890",
   tavilyApiKey: "tvly-test-112233",
 };
 
