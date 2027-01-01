@@ -36,6 +36,7 @@ import { isAutoWebResearchEnabled } from "../auto-web-research.js";
 
 const apiKeyInput = document.getElementById("apiKey");
 const groqApiKeyInput = document.getElementById("groqApiKey");
+const nvidiaApiKeyInput = document.getElementById("nvidiaApiKey");
 const tavilyApiKeyInput = document.getElementById("tavilyApiKey");
 const customPromptInput = document.getElementById("customPrompt");
 const msgEl = document.getElementById("msg");
@@ -244,18 +245,21 @@ async function loadSavedApiSettings() {
     apiKey,
     groqApiKey,
     groqKey,
+    nvidiaApiKey,
     tavilyApiKey,
     customPrompt,
   } = await chrome.storage.local.get([
     "apiKey",
     "groqApiKey",
     "groqKey",
+    "nvidiaApiKey",
     "tavilyApiKey",
     "customPrompt",
   ]);
 
   apiKeyInput.value = apiKey || "";
   groqApiKeyInput.value = groqApiKey || groqKey || "";
+  nvidiaApiKeyInput.value = nvidiaApiKey || "";
   tavilyApiKeyInput.value = tavilyApiKey || "";
   customPromptInput.value = customPrompt || "";
 }
@@ -270,6 +274,7 @@ document.getElementById("save").addEventListener("click", async (event) => {
 
   const key = apiKeyInput.value.trim();
   const groqKey = groqApiKeyInput.value.trim();
+  const nvidiaKey = nvidiaApiKeyInput.value.trim();
   const tavilyKey = tavilyApiKeyInput.value.trim();
   const customPrompt = customPromptInput.value.trim();
 
@@ -279,6 +284,7 @@ document.getElementById("save").addEventListener("click", async (event) => {
       groqApiKey: groqKey,
       // Keep the legacy key name in sync so older installed builds can still read it.
       groqKey,
+      nvidiaApiKey: nvidiaKey,
       tavilyApiKey: tavilyKey,
       customPrompt,
     };
@@ -295,6 +301,7 @@ document.getElementById("save").addEventListener("click", async (event) => {
       "apiKey",
       "groqApiKey",
       "groqKey",
+      "nvidiaApiKey",
       "tavilyApiKey",
       "customPrompt",
     ]);
@@ -978,6 +985,7 @@ loadTheme().catch((err) => {
 const SETTINGS_BACKUP_SECRET_KEYS = [
   "apiKey",
   "groqApiKey",
+  "nvidiaApiKey",
   "tavilyApiKey",
 ];
 const SETTINGS_BACKUP_PLAIN_KEYS = [
