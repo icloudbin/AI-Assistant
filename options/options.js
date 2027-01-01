@@ -986,7 +986,6 @@ const SETTINGS_BACKUP_SECRET_KEYS = [
   "apiKey",
   "groqApiKey",
   "nvidiaApiKey",
-  "zaiApiKey",
   "tavilyApiKey",
 ];
 const SETTINGS_BACKUP_PLAIN_KEYS = [
