@@ -63,13 +63,16 @@ test("custom prompt: any change needs confirmation (including clearing it); unch
 });
 
 test("API keys: replacing a DIFFERENT stored key needs confirmation; filling an empty slot does not", () => {
-  const items = byKey(planSettingsImport({ apiKey: "attacker-key", tavilyApiKey: "new", groqApiKey: "same" }, { apiKey: "my-key", groqApiKey: "same" }));
+  const items = byKey(planSettingsImport({ apiKey: "attacker-key", tavilyApiKey: "new", groqApiKey: "same", nvidiaApiKey: "replacement-nvidia-key" }, { apiKey: "my-key", groqApiKey: "same", nvidiaApiKey: "existing-nvidia-key" }));
   assert.equal(items.apiKey.needsConfirm, true);
   assert.equal(items.apiKey.replaces, true);
+  assert.equal(items.nvidiaApiKey.needsConfirm, true, "replacing a stored NVIDIA NIM key requires confirmation");
+  assert.equal(items.nvidiaApiKey.replaces, true, "NVIDIA NIM replacement is identified without exposing the key");
   assert.equal(items.tavilyApiKey.needsConfirm, false);
   assert.equal(items.groqApiKey, undefined);
 // The plan never carries a key value.
   assert.ok(!JSON.stringify(items).includes("attacker-key"));
+  assert.ok(!JSON.stringify(items).includes("replacement-nvidia-key"), "the import plan never carries the NVIDIA key value");
 });
 
 test("ordinary settings (theme, language, model) are applied without asking", () => {
