@@ -51,8 +51,8 @@ assert.equal(findKnownModel("nvidia-nemotron-3.5-lightning-30b").apiModel, "nvid
 assert.equal(findKnownModel("nvidia-nemotron-3.5-super-vl-120b").apiModel, "nvidia/nemotron-3.5-super-vl-120b-a12b");
 assert.equal(findKnownModel("nvidia-glm-5.3-flash").apiModel, "z-ai/glm-5.3-flash");
 assert.equal(findKnownModel("nvidia-glm-5.3-flash").provider, "nvidia");
-assert.equal(modelSupportsVision(findKnownModel("zai-glm-5.3-flash")), true, "GLM-5.3-Flash supports multimodal image input");
-assert.equal(findKnownModel("zai-glm-5.3-flash").maxPageChars, 24000, "Coding Plan requests use a conservative page-context budget");
+assert.equal(modelSupportsVision(findKnownModel("nvidia-glm-5.3-flash")), true, "GLM-5.3-Flash supports multimodal image input");
+assert.equal(findKnownModel("nvidia-glm-5.3-flash").maxPageChars, 24000, "NVIDIA NIM requests use a conservative page-context budget");
 assert.equal(modelSupportsVision(null), true, "null model defaults to vision true");
 
 // ---------- 2b. Groq output caps (live-probed 2026-11-07) ----------
