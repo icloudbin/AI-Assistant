@@ -21,10 +21,9 @@ import {
 } from "../models.js";
 
 // ---------- 1. Catalog integrity & constants ----------
-// Four models: the DeepSeek default and three Groq entries. OpenRouter was
-// removed as a provider, so it is no longer one of them.
-assert.ok(Array.isArray(MODELS) && MODELS.length === 4, "MODELS has exactly the four supported models");
-assert.deepEqual(MODELS.map((m) => m.provider).filter((p) => p !== "deepseek" && p !== "groq"), [], "no provider other than DeepSeek or Groq remains in the catalog");
+// Six models: DeepSeek, three Groq models and two NVIDIA NIM models.
+assert.ok(Array.isArray(MODELS) && MODELS.length === 6, "MODELS has exactly six supported models");
+assert.deepEqual(MODELS.map((m) => m.provider).filter((p) => !["deepseek", "groq", "nvidia"].includes(p)), [], "only DeepSeek, Groq and NVIDIA providers are present");
 assert.equal(MAX_PAGE_CONTEXT_CHARS, 120000, "MAX_PAGE_CONTEXT_CHARS is 120,000");
 assert.equal(DEFAULT_MAX_PAGE_CHARS, MAX_PAGE_CONTEXT_CHARS, "DEFAULT_MAX_PAGE_CHARS matches MAX_PAGE_CONTEXT_CHARS");
 
@@ -46,6 +45,10 @@ assert.equal(modelSupportsVision(findKnownModel("groq-qwen3.8-27b")), true, "gro
 assert.equal(modelSupportsVision(findKnownModel("groq-gpt-oss-20b")), false, "groq-gpt-oss-20b is text-only");
 
 assert.equal(modelSupportsVision(findKnownModel("deepseek-flash")), true, "deepseek-flash accepts vision");
+assert.equal(modelSupportsVision(findKnownModel("nvidia-nemotron-3.5-lightning-30b")), false, "Nemotron Lightning is text-only");
+assert.equal(modelSupportsVision(findKnownModel("nvidia-nemotron-3.5-super-vl-120b")), true, "Nemotron Super VL accepts image input");
+assert.equal(findKnownModel("nvidia-nemotron-3.5-lightning-30b").apiModel, "nvidia/nemotron-3.5-lightning-30b-a3b");
+assert.equal(findKnownModel("nvidia-nemotron-3.5-super-vl-120b").apiModel, "nvidia/nemotron-3.5-super-vl-120b-a12b");
 assert.equal(modelSupportsVision(null), true, "null model defaults to vision true");
 
 // ---------- 2b. Groq output caps (live-probed 2026-11-07) ----------
