@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import {
   MODELS,
+  SUPPORTED_PROVIDERS,
   MAX_PAGE_CONTEXT_CHARS,
   DEFAULT_MAX_PAGE_CHARS,
   modelSupportsVision,
@@ -21,9 +22,10 @@ import {
 } from "../models.js";
 
 // ---------- 1. Catalog integrity & constants ----------
-// Seven models: DeepSeek, three Groq models, two NVIDIA NIM models and Z.AI GLM.
+// Seven models: DeepSeek, three Groq models and three NVIDIA NIM models.
 assert.ok(Array.isArray(MODELS) && MODELS.length === 7, "MODELS has exactly seven supported models");
-assert.deepEqual(MODELS.map((m) => m.provider).filter((p) => !["deepseek", "groq", "nvidia", "zai"].includes(p)), [], "only DeepSeek, Groq, NVIDIA and Z.AI providers are present");
+assert.deepEqual(SUPPORTED_PROVIDERS, ["deepseek", "groq", "nvidia"], "the router's provider allowlist is explicit and contains no retired Z.AI provider");
+assert.ok(MODELS.every((m) => SUPPORTED_PROVIDERS.includes(m.provider)), "every catalog model uses a provider accepted by the background router");
 assert.equal(MAX_PAGE_CONTEXT_CHARS, 120000, "MAX_PAGE_CONTEXT_CHARS is 120,000");
 assert.equal(DEFAULT_MAX_PAGE_CHARS, MAX_PAGE_CONTEXT_CHARS, "DEFAULT_MAX_PAGE_CHARS matches MAX_PAGE_CONTEXT_CHARS");
 
@@ -53,6 +55,9 @@ assert.equal(findKnownModel("nvidia-glm-5.3-flash").apiModel, "z-ai/glm-5.3-flas
 assert.equal(findKnownModel("nvidia-glm-5.3-flash").provider, "nvidia");
 assert.equal(modelSupportsVision(findKnownModel("nvidia-glm-5.3-flash")), true, "GLM-5.3-Flash supports multimodal image input");
 assert.equal(findKnownModel("nvidia-glm-5.3-flash").maxPageChars, 24000, "NVIDIA NIM requests use a conservative page-context budget");
+assert.equal(findKnownModel("nvidia-nemotron-3.5-lightning-30b").maxOutputTokens, 32768, "NVIDIA API reference maximum for Nemotron Lightning");
+assert.equal(findKnownModel("nvidia-nemotron-3.5-super-vl-120b").maxOutputTokens, 131072, "NVIDIA API reference hosted completion cap for Nemotron Super VL");
+assert.equal(findKnownModel("nvidia-glm-5.3-flash").maxOutputTokens, 8192, "GLM uses a conservative app-level cap where NVIDIA publishes no maximum");
 assert.equal(modelSupportsVision(null), true, "null model defaults to vision true");
 
 // ---------- 2b. Groq output caps (live-probed 2026-11-07) ----------
