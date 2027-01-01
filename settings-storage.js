@@ -34,6 +34,7 @@ export const SECRET_SETTING_KEYS = [
   "groqApiKey",
   "groqKey", // legacy alias of groqApiKey
   "nvidiaApiKey",
+  "zaiApiKey",
   "tavilyApiKey",
 ];
 
