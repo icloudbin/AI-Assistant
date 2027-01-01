@@ -425,7 +425,7 @@ async function streamGroq(model, question, pageContext, history, images, ctx) {
 }
 
 // NVIDIA NIM hosted API (OpenAI-compatible Chat Completions).
-export async function streamNvidia(model, question, pageContext, history, images, ctx) {
+async function streamNvidia(model, question, pageContext, history, images, ctx) {
   const stored = await chrome.storage.local.get(["nvidiaApiKey", "customPrompt"]);
   const apiKey = String(stored.nvidiaApiKey || "").trim();
   const customPrompt = customPromptFor(ctx, stored) || "";
