@@ -8,7 +8,7 @@ import { checkImageUrl, checkReplyImageUrl } from "./url-safety.js";
 import { redactOutbound, createRedactionSession, restoreNamePlaceholders, placeholderMapFromSession, PII_FILTER_STORAGE_KEY } from "./privacy/pii-filter.js";
 import { prepareLineTranslation, numberedBatches, LineTranslator } from "./translate-lines.js";
 import { chooseTranslationSelection } from "./translation-selection.js";
-import { streamDeepSeek, streamGroq, streamNvidia, classifyProviderFailure, readBoundedText } from "./providers/openai-compatible.js";
+import { streamDeepSeek, streamGroq, streamNvidia, streamZai, classifyProviderFailure, readBoundedText } from "./providers/openai-compatible.js";
 import { factCheckLanguageInstruction, untrustedBoundary, newBoundaryId } from "./providers/messages.js";
 import { normalizeAttachments } from "./attachments.js";
 import { isAutoWebResearchEnabled } from "./auto-web-research.js";
@@ -860,6 +860,8 @@ chrome.runtime.onConnect.addListener((port) => {
             await streamGroq(model, q, pc, requestHistory, normalizedImages, attemptCtx);
           } else if (model.provider === "nvidia") {
             await streamNvidia(model, q, pc, requestHistory, normalizedImages, attemptCtx);
+          } else if (model.provider === "zai") {
+            await streamZai(model, q, pc, requestHistory, normalizedImages, attemptCtx);
           }
         } finally {
           abortController.signal.removeEventListener("abort", onParentAbort);
