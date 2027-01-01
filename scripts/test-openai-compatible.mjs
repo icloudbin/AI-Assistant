@@ -714,7 +714,7 @@ assert.equal(openAICompatibleStreamError({ error: { code: 500 } }), '{"code":500
   const captured = [];
   globalThis.fetch = async (url, init) => {
     captured.push({ url, init });
-    const { resp } = sse(['data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n']);
+    const { resp } = sse(['data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"length"}]}\n\ndata: [DONE]\n\n']);
     return { ...resp, ok: true, status: 200, headers: { get: (name) => String(name).toLowerCase() === "content-type" ? "text/event-stream" : null } };
   };
   globalThis.chrome = { storage: { local: { get: async () => ({ nvidiaApiKey: " nv_test_key " }) } } };
@@ -733,6 +733,7 @@ assert.equal(openAICompatibleStreamError({ error: { code: 500 } }), '{"code":500
       assert.equal(body.model, model.apiModel, `[${model.id}] correct model ID`);
       assert.equal(body.stream, true, `[${model.id}] streaming enabled`);
       assert.equal(body.max_tokens, model.maxOutputTokens, `[${model.id}] model-specific output cap sent`);
+      assert.equal(ctx.truncatedByLength, true, `[${model.id}] finish_reason=length is surfaced as a truncated response`);
       assert.ok(Array.isArray(body.messages) && body.messages[0].role === "system", `[${model.id}] message list constructed`);
     }
   } finally {
