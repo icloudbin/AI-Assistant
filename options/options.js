@@ -31,7 +31,7 @@ import { createCompressedZip, readU16LE, readU32LE, findEocdOffset, inflateRawLi
 import { migrateLegacyMessage, normalizeAttachments } from "../attachments.js";
 import { sanitizePiiMap } from "../privacy/pii-filter.js";
 import { cutAtCodePointBoundary, MAX_CUSTOM_PROMPT_CHARS } from "../models.js";
-import { PROVIDER_NAMES, dropOverlongPrompt, planSettingsImport, approvedSettings } from "./settings-import.js";
+import { PROVIDER_NAMES, dropOverlongPrompt, planSettingsImport, writeApprovedSettingsImport } from "./settings-import.js";
 import { isAutoWebResearchEnabled } from "../auto-web-research.js";
 
 const apiKeyInput = document.getElementById("apiKey");
@@ -1335,7 +1335,7 @@ async function importSettings() {
       setTimeout(() => (msgEl.textContent = ""), 4000);
       return;
     }
-    const toWrite = approvedSettings(restored, items, approved);
+    const toWrite = await writeApprovedSettingsImport(restored, items, approved, chrome.storage.local);
     const skipped = items.filter((item) => item.needsConfirm && !approved.has(item.key)).length;
     const skippedNote = skipped ? ` ${t(currentLang, "settingsImport_skipped_template", { count: String(skipped) })}` : "";
     if (!Object.keys(toWrite).length) {
@@ -1345,7 +1345,6 @@ async function importSettings() {
       return;
     }
 
-    await chrome.storage.local.set(toWrite);
     // Best-effort mirror: a failure here used to abort BEFORE
     // loadSavedApiSettings() refreshed the inputs, so a later Save
     // overwrote the just-imported keys with the stale field values.

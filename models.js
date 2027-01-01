@@ -135,11 +135,6 @@ export function translationSectionMarkerLabel(line) {
 // dynamically clamps max_completion_tokens to the advertised OTPM Limit when
 // an admission 429 occurs.
 export const DEFAULT_MAX_PAGE_CHARS = MAX_PAGE_CONTEXT_CHARS;
-// Every provider accepted by the background request router. Keep this list in sync
-// with the dispatch branches below; test-models.mjs asserts every catalog model
-// belongs to this set so a newly added provider cannot be silently rejected.
-export const SUPPORTED_PROVIDERS = Object.freeze(["deepseek", "groq", "nvidia"]);
-
 export const MODELS = [
   { id: "deepseek-flash", label: "DeepSeek V4.1 Flash", provider: "deepseek", apiModel: "deepseek-flash", thinking: "enabled", maxPageChars: MAX_PAGE_CONTEXT_CHARS },
   { id: "groq-gpt-oss-120b", label: "Groq: GPT-OSS 120B", provider: "groq", apiModel: "openai/gpt-oss-120b", vision: false, maxOutputTokens: 65536, maxPageChars: 24000 },

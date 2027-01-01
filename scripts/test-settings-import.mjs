@@ -6,7 +6,8 @@
 // The dialog itself is covered by scripts/e2e-import-settings.mjs.
 
 import assert from "node:assert/strict";
-import { planSettingsImport, approvedSettings, dropOverlongPrompt } from "../options/settings-import.js";
+import { planSettingsImport, approvedSettings, dropOverlongPrompt, writeApprovedSettingsImport } from "../options/settings-import.js";
+import { encryptSecrets, decryptSecrets } from "../settings-crypto.js";
 import { MAX_CUSTOM_PROMPT_CHARS } from "../models.js";
 
 const results = [];
@@ -93,3 +94,26 @@ test("custom prompt length: over the limit is dropped (not cut), at the limit is
 
 console.log(`\n${results.filter(Boolean).length}/${results.length} passed`);
 process.exit(results.every(Boolean) ? 0 : 1);
+
+{
+  const oldKey = "nvapi-existing-key", newKey = "nvapi-imported-key";
+  const envelope = await encryptSecrets({ nvidiaApiKey: newKey }, "long-enough-test-passphrase");
+  assert.ok(!JSON.stringify(envelope).includes(newKey), "encrypted export does not expose NVIDIA key");
+  const restored = await decryptSecrets(envelope, "long-enough-test-passphrase");
+  assert.equal(restored.nvidiaApiKey, newKey, "encrypted import restores NVIDIA key");
+  const current = { nvidiaApiKey: oldKey };
+  const plan = planSettingsImport(restored, current);
+  assert.equal(plan[0].needsConfirm, true);
+  assert.equal(plan[0].replaces, true);
+  const storage = { value: { ...current }, async set(v) { this.value = { ...this.value, ...v }; } };
+  assert.deepEqual(await writeApprovedSettingsImport(restored, plan, new Set(), storage), {});
+  assert.equal(storage.value.nvidiaApiKey, oldKey, "declined replacement preserves existing key");
+  assert.equal((await writeApprovedSettingsImport(restored, plan, new Set(["nvidiaApiKey"]), storage)).nvidiaApiKey, newKey);
+  assert.equal(storage.value.nvidiaApiKey, newKey, "confirmed replacement is saved");
+}
+{
+  const fs = await import("node:fs/promises");
+  const source = await fs.readFile(new URL("../settings-storage.js", import.meta.url), "utf8");
+  assert.match(source, /"nvidiaApiKey"/);
+  assert.match(source, /for \(const key of SECRET_SETTING_KEYS\) delete next\[key\]/);
+}

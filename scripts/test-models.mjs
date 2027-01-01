@@ -4,7 +4,6 @@
 import assert from "node:assert/strict";
 import {
   MODELS,
-  SUPPORTED_PROVIDERS,
   MAX_PAGE_CONTEXT_CHARS,
   DEFAULT_MAX_PAGE_CHARS,
   modelSupportsVision,
@@ -20,6 +19,7 @@ import {
   translationSectionMarker,
   translationSectionMarkerLabel,
 } from "../models.js";
+import { SUPPORTED_PROVIDERS } from "../provider-router.js";
 
 // ---------- 1. Catalog integrity & constants ----------
 // Seven models: DeepSeek, three Groq models and three NVIDIA NIM models.

@@ -40,6 +40,8 @@ assert.ok(typeof envelope.data === "string" && envelope.data.length > 0, "data i
 
 const decrypted = await decryptSecrets(envelope, validPassphrase);
 assert.deepEqual(decrypted, sampleSecrets, "decrypted object matches original secrets");
+assert.equal(decrypted.nvidiaApiKey, sampleSecrets.nvidiaApiKey);
+assert.ok(!JSON.stringify(envelope).includes(sampleSecrets.nvidiaApiKey), "encrypted envelope does not contain NVIDIA plaintext");
 
 // ---------- 3. Wrong passphrase fails with DECRYPT_FAILED ----------
 await assert.rejects(

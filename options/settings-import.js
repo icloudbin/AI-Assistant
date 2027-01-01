@@ -97,3 +97,12 @@ export function approvedSettings(restored, items, approvedKeys) {
   }
   return out;
 }
+
+
+// The same storage-write boundary used by the Settings UI, extracted so that
+// replacement approval and preservation of declined secrets can be tested.
+export async function writeApprovedSettingsImport(restored, items, approvedKeys, storage) {
+  const values = approvedSettings(restored, items, approvedKeys);
+  if (Object.keys(values).length) await storage.set(values);
+  return values;
+}
