@@ -1,5 +1,10 @@
 # Changelog
 
+## Add NVIDIA NIM provider (v1.10.202)
+
+- Added NVIDIA NIM as an OpenAI-compatible provider, with hosted free-endpoint models Nemotron 3.5 Lightning 30B and Nemotron 3.5 Super VL 120B.
+- Added NVIDIA API key storage to Settings and encrypted settings backup/import.
+
 ## Keep translation sources untrusted and make "Read current page" off strict for Fact Check (v1.10.201)
 
 - The numbered lines of a selection translation - highlighted text, text typed in the question box, or the current page merged with attached text files - travel in the request's `UNTRUSTED TRANSLATION SOURCE` block, with the boundary rules and a translation-source instruction. They used to be appended to the user's own words, outside every boundary.

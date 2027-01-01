@@ -38,6 +38,7 @@ for (const key of MIRRORED_SETTINGS) {
 
 // Credentials must stay out of the mirror: they live only in
 // chrome.storage.local (see the SECURITY note in settings-storage.js).
+assert.ok(SECRET_SETTING_KEYS.includes("nvidiaApiKey"), "NVIDIA API key is classified as a secret");
 for (const key of SECRET_SETTING_KEYS) {
   assert.ok(!PERSISTED_SETTING_KEYS.includes(key), `secret "${key}" must never be mirrored`);
 }
