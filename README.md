@@ -1,6 +1,6 @@
 # AI Assistant
 
-A Chromium side-panel extension (Manifest V3, Chrome 116 or newer) that answers questions about the current page, attached files and your own prompts, using DeepSeek or Groq with your own API key. A Tavily key is optional and adds web research. The version is in `manifest.json`.
+A Chromium side-panel extension (Manifest V3, Chrome 116 or newer) that answers questions about the current page, attached files and your own prompts, using DeepSeek, Groq or NVIDIA NIM with your own API key. A Tavily key is optional and adds web research. The version is in `manifest.json`.
 
 ## Documentation
 
@@ -108,5 +108,5 @@ AI-Assistant/
 ## Deployment
 1. brave://extensions → Developer mode → Load unpacked → select the AI-Assistant-main folder
 2. For updates, do NOT click "Remove" first — removing an extension permanently deletes all of its stored data (see [docs/updating-and-backup.md](docs/updating-and-backup.md))
-3. Click the toolbar icon to open the side panel; click "Settings" to paste and save an API key
+3. Click the toolbar icon to open the side panel; click "Settings" to paste and save a DeepSeek, Groq or NVIDIA NIM API key
 4. After changing code: reload the extension card; reopen the side panel; refresh existing web pages
