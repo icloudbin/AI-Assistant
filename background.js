@@ -1,5 +1,5 @@
 // background.js (root directory)
-import { findKnownModel, DEFAULT_MAX_PAGE_CHARS, MAX_PAGE_CONTEXT_CHARS, cutAtCodePointBoundary, truncatePageContextText, stripFormFieldsSection, isTranslationSectionMarker, translationSectionMarkerLabel } from "./models.js";
+import { findKnownModel, SUPPORTED_PROVIDERS, DEFAULT_MAX_PAGE_CHARS, MAX_PAGE_CONTEXT_CHARS, cutAtCodePointBoundary, truncatePageContextText, stripFormFieldsSection, isTranslationSectionMarker, translationSectionMarkerLabel } from "./models.js";
 import { AUTO_WEB_RESEARCH_KEY, LANGUAGE_STORAGE_KEY, PENDING_CONTEXT_ACTION_KEY } from "./storage-keys.js";
 import { getStoredLanguage, t } from "./i18n.js";
 import { restoreSettingsFromBackupOnce } from "./settings-storage.js";
@@ -650,10 +650,7 @@ chrome.runtime.onConnect.addListener((port) => {
         throw new Error(t(lang, "bg_error_unknownModel_template", { model: modelId || "(none)" }));
       }
 
-      if (
-        model.provider !== "deepseek" &&
-        model.provider !== "groq"
-      ) {
+      if (!SUPPORTED_PROVIDERS.includes(model.provider)) {
         throw new Error(t(lang, "bg_error_unsupportedProvider_template", { provider: model.provider }));
       }
 
