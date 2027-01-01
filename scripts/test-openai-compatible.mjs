@@ -4,7 +4,7 @@
 // integration-tested in the browser; here the shared machinery is driven
 // with synthetic Response bodies. Run:  node scripts/test-openai-compatible.mjs
 import assert from "node:assert/strict";
-import { readSse, openAICompatibleStreamError, providerHttpError, extractOpenAIDelta, fetchWithHeadersTimeout, streamGroq, streamDeepSeek, readBoundedText, isModelUnavailableError, classifyProviderFailure, STREAM_MAX_BYTES, STREAM_MAX_REASONING_CHARS } from "../providers/openai-compatible.js";
+import { readSse, openAICompatibleStreamError, providerHttpError, extractOpenAIDelta, fetchWithHeadersTimeout, streamGroq, streamDeepSeek, streamZai, readBoundedText, isModelUnavailableError, classifyProviderFailure, STREAM_MAX_BYTES, STREAM_MAX_REASONING_CHARS } from "../providers/openai-compatible.js";
 // Namespace import for the Retry-After parser, so a build without it fails
 // the first assertion below instead of crashing the whole file at load time.
 import * as provider from "../providers/openai-compatible.js";
@@ -41,6 +41,8 @@ function makeCtx() {
   return out;
 }
 const delta = (json) => json.choices?.[0]?.delta?.content ?? "";
+
+assert.equal(typeof streamZai, "function", "Z.AI GLM Coding Plan streaming provider is exported");
 
 // ---------- happy path: chunks reassembled, unterminated final line flushed ----------
 // v1.10.162 (round-17 #2): [DONE] now ENDS the read - a connection held open
