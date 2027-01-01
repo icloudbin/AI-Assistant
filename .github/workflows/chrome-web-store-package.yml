@@ -6,6 +6,15 @@ on:
     branches: [main]
     paths:
       - .github/workflows/chrome-web-store-package.yml
+      - manifest.json
+      - background.js
+      - content.js
+      - models.js
+      - providers/**
+      - options/**
+      - sidepanel/**
+      - icons/**
+      - scripts/check-package.mjs
 
 permissions:
   contents: read
