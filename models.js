@@ -146,6 +146,10 @@ export const MODELS = [
   // model is production, so an unknown ID never silently lands here.
   { id: "groq-qwen3.8-27b", label: "Groq: Qwen 3.8 27B", provider: "groq", apiModel: "qwen/qwen3.8-27b", preview: true, maxPageChars: 24000 },
   { id: "groq-gpt-oss-20b", label: "Groq: GPT-OSS 20B", provider: "groq", apiModel: "openai/gpt-oss-20b", vision: false, maxOutputTokens: 65536, maxPageChars: 24000 },
+  // NVIDIA API Catalog currently marks both models as available on a free hosted endpoint.
+  // Keep a conservative page budget until the user's own free-tier limits are measured.
+  { id: "nvidia-nemotron-3.5-lightning-30b", label: "NVIDIA: Nemotron 3.5 Lightning 30B", provider: "nvidia", apiModel: "nvidia/nemotron-3.5-lightning-30b-a3b", vision: false, preview: true, maxPageChars: 24000 },
+  { id: "nvidia-nemotron-3.5-super-vl-120b", label: "NVIDIA: Nemotron 3.5 Super VL 120B", provider: "nvidia", apiModel: "nvidia/nemotron-3.5-super-vl-120b-a12b", preview: true, maxPageChars: 24000 },
 ];
 
 // UI helper: tolerant lookup. Resolves legacy IDs and falls back to the default
