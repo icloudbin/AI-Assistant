@@ -150,6 +150,8 @@ export const MODELS = [
   // Keep a conservative page budget until the user's own free-tier limits are measured.
   { id: "nvidia-nemotron-3.5-lightning-30b", label: "NVIDIA: Nemotron 3.5 Lightning 30B", provider: "nvidia", apiModel: "nvidia/nemotron-3.5-lightning-30b-a3b", vision: false, preview: true, maxPageChars: 24000 },
   { id: "nvidia-nemotron-3.5-super-vl-120b", label: "NVIDIA: Nemotron 3.5 Super VL 120B", provider: "nvidia", apiModel: "nvidia/nemotron-3.5-super-vl-120b-a12b", preview: true, maxPageChars: 24000 },
+  // GLM Coding Plan access uses its dedicated endpoint and subscription quota.
+  { id: "zai-glm-5.3-flash", label: "Z.AI: GLM-5.3-Flash (Coding Plan)", provider: "zai", apiModel: "glm-5.3-flash", maxPageChars: 24000 },
 ];
 
 // UI helper: tolerant lookup. Resolves legacy IDs and falls back to the default
