@@ -1,12 +1,13 @@
 # Changelog
 
-## Add Z.AI GLM-5.3-Flash Coding Plan provider (v1.10.203)
+## Fix NVIDIA NIM routing, model output limits and regression coverage (v1.10.205)
 
-- Added GLM-5.3-Flash using the dedicated Z.AI Coding Plan OpenAI-compatible endpoint.
-- Added a separate Z.AI Coding Plan API key field and included the key in local secret storage and encrypted settings backup/import.
-- Added catalog, vision-capability, provider-export and secret-storage regression checks.
-- The Coding Plan endpoint consumes subscription credits; the standard Z.AI API endpoint is metered separately.
-
+- Fixed the background Provider allowlist so NVIDIA NIM models can reach the existing `streamNvidia()` request handler.
+- Added a single exported Provider allowlist and a catalog invariant test to prevent future Provider/model routing drift.
+- Set documented per-model output caps for Nemotron 3.5 Lightning 30B (32,768) and Nemotron 3.5 Super VL 120B (131,072); kept GLM-5.3-Flash at a conservative application cap of 8,192 because NVIDIA's API reference does not publish a maximum.
+- Added NVIDIA NIM endpoint, authentication, model-ID, streaming and output-cap request tests.
+- Added NVIDIA API-key encrypted backup/import and replacement-confirmation regression coverage.
+- Corrected README and release notes: GLM-5.3-Flash is accessed through NVIDIA NIM, not a separate Z.AI Coding Plan Provider.
 
 ## Add NVIDIA NIM provider (v1.10.202)
 

@@ -8,7 +8,8 @@ import { checkImageUrl, checkReplyImageUrl } from "./url-safety.js";
 import { redactOutbound, createRedactionSession, restoreNamePlaceholders, placeholderMapFromSession, PII_FILTER_STORAGE_KEY } from "./privacy/pii-filter.js";
 import { prepareLineTranslation, numberedBatches, LineTranslator } from "./translate-lines.js";
 import { chooseTranslationSelection } from "./translation-selection.js";
-import { streamDeepSeek, streamGroq, streamNvidia, classifyProviderFailure, readBoundedText } from "./providers/openai-compatible.js";
+import { classifyProviderFailure, readBoundedText } from "./providers/openai-compatible.js";
+import { SUPPORTED_PROVIDERS, dispatchProvider } from "./provider-router.js";
 import { factCheckLanguageInstruction, untrustedBoundary, newBoundaryId } from "./providers/messages.js";
 import { normalizeAttachments } from "./attachments.js";
 import { isAutoWebResearchEnabled } from "./auto-web-research.js";
@@ -650,10 +651,7 @@ chrome.runtime.onConnect.addListener((port) => {
         throw new Error(t(lang, "bg_error_unknownModel_template", { model: modelId || "(none)" }));
       }
 
-      if (
-        model.provider !== "deepseek" &&
-        model.provider !== "groq"
-      ) {
+      if (!SUPPORTED_PROVIDERS.includes(model.provider)) {
         throw new Error(t(lang, "bg_error_unsupportedProvider_template", { provider: model.provider }));
       }
 
@@ -854,13 +852,7 @@ chrome.runtime.onConnect.addListener((port) => {
           truncatedByLength: false,
         };
         try {
-          if (model.provider === "deepseek") {
-            await streamDeepSeek(model, q, pc, requestHistory, normalizedImages, attemptCtx);
-          } else if (model.provider === "groq") {
-            await streamGroq(model, q, pc, requestHistory, normalizedImages, attemptCtx);
-          } else if (model.provider === "nvidia") {
-            await streamNvidia(model, q, pc, requestHistory, normalizedImages, attemptCtx);
-          }
+          await dispatchProvider(model, q, pc, requestHistory, normalizedImages, attemptCtx);
         } finally {
           abortController.signal.removeEventListener("abort", onParentAbort);
           if (attemptCtx.truncatedByLength) callCtx.truncatedByLength = true;

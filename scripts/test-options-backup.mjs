@@ -59,6 +59,13 @@ function filterImportSettings(backupSettings) {
   assert.equal(filtered[LANGUAGE_STORAGE_KEY], "zh-CN");
 }
 
+// ---------- 1b. NVIDIA NIM key is a recognised secret and round-trips through import filtering ----------
+{
+  const filtered = filterImportSettings({ nvidiaApiKey: "nvapi-test-key" });
+  assert.equal(filtered.nvidiaApiKey, "nvapi-test-key", "NVIDIA key is accepted as a string secret");
+  assert.ok(SETTINGS_BACKUP_SECRET_KEYS.includes("nvidiaApiKey"), "NVIDIA key is classified as a secret, not a plain setting");
+}
+
 // ---------- 2. Numeric and boolean validation ----------
 {
   const input = {

@@ -1,6 +1,6 @@
 // providers/openai-compatible.js
 //
-// The two OpenAI-Chat-Completions-compatible providers (DeepSeek, Groq):
+// OpenAI-Chat-Completions-compatible providers (DeepSeek, Groq, NVIDIA NIM):
 // request construction, the shared SSE reader, and error mapping. Moved
 // verbatim from background.js; the request lifecycle
 // (port, abort, keep-alive, retry policy) stays in background.js and hands
