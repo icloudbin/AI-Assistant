@@ -424,6 +424,31 @@ async function streamGroq(model, question, pageContext, history, images, ctx) {
   await readSse(resp, extractOpenAIDelta, ctx, openAICompatibleStreamError);
 }
 
+// NVIDIA NIM hosted API (OpenAI-compatible Chat Completions).
+async function streamNvidia(model, question, pageContext, history, images, ctx) {
+  const stored = await chrome.storage.local.get(["nvidiaApiKey", "customPrompt"]);
+  const apiKey = String(stored.nvidiaApiKey || "").trim();
+  const customPrompt = customPromptFor(ctx, stored) || "";
+  if (!apiKey) throw new Error(t(ctx.lang, "bg_error_apiKeyMissing_template", { provider: "NVIDIA NIM" }));
+
+  const body = {
+    model: model.apiModel,
+    messages: buildMessages(question, pageContext, history, customPrompt, images, ctx.lang, ctx.translateMode, { boundaryId: ctx.boundaryId, attachments: ctx.attachments, translationSource: ctx.translationSource, translationSections: ctx.translationSections }),
+    stream: true,
+    max_tokens: model.maxOutputTokens || 8192,
+  };
+  const resp = await fetchWithHeadersTimeout("https://integrate.api.nvidia.com/v1/chat/completions", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify(body),
+  }, ctx);
+  if (!resp.ok) throw preStreamHttpError(await providerHttpError(resp, ctx.lang), resp.status, resp.headers);
+  await readSse(resp, extractOpenAIDelta, ctx, openAICompatibleStreamError);
+}
+
 // Extracts content and optional reasoning/thinking deltas from an OpenAI-compatible chunk.
 export function extractOpenAIDelta(json) {
   const choice = json?.choices?.[0];
@@ -733,4 +758,4 @@ function openAICompatibleStreamError(json) {
   return String(error.message || JSON.stringify(error));
 }
 
-export { providerHttpError, streamDeepSeek, streamGroq, readSse, openAICompatibleStreamError };
+export { providerHttpError, streamDeepSeek, streamGroq, streamNvidia, readSse, openAICompatibleStreamError };
