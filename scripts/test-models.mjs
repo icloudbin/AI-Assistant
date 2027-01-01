@@ -21,9 +21,9 @@ import {
 } from "../models.js";
 
 // ---------- 1. Catalog integrity & constants ----------
-// Six models: DeepSeek, three Groq models and two NVIDIA NIM models.
-assert.ok(Array.isArray(MODELS) && MODELS.length === 6, "MODELS has exactly six supported models");
-assert.deepEqual(MODELS.map((m) => m.provider).filter((p) => !["deepseek", "groq", "nvidia"].includes(p)), [], "only DeepSeek, Groq and NVIDIA providers are present");
+// Seven models: DeepSeek, three Groq models, two NVIDIA NIM models and Z.AI GLM.
+assert.ok(Array.isArray(MODELS) && MODELS.length === 7, "MODELS has exactly seven supported models");
+assert.deepEqual(MODELS.map((m) => m.provider).filter((p) => !["deepseek", "groq", "nvidia", "zai"].includes(p)), [], "only DeepSeek, Groq, NVIDIA and Z.AI providers are present");
 assert.equal(MAX_PAGE_CONTEXT_CHARS, 120000, "MAX_PAGE_CONTEXT_CHARS is 120,000");
 assert.equal(DEFAULT_MAX_PAGE_CHARS, MAX_PAGE_CONTEXT_CHARS, "DEFAULT_MAX_PAGE_CHARS matches MAX_PAGE_CONTEXT_CHARS");
 
@@ -49,6 +49,10 @@ assert.equal(modelSupportsVision(findKnownModel("nvidia-nemotron-3.5-lightning-3
 assert.equal(modelSupportsVision(findKnownModel("nvidia-nemotron-3.5-super-vl-120b")), true, "Nemotron Super VL accepts image input");
 assert.equal(findKnownModel("nvidia-nemotron-3.5-lightning-30b").apiModel, "nvidia/nemotron-3.5-lightning-30b-a3b");
 assert.equal(findKnownModel("nvidia-nemotron-3.5-super-vl-120b").apiModel, "nvidia/nemotron-3.5-super-vl-120b-a12b");
+assert.equal(findKnownModel("nvidia-glm-5.3-flash").apiModel, "z-ai/glm-5.3-flash");
+assert.equal(findKnownModel("nvidia-glm-5.3-flash").provider, "nvidia");
+assert.equal(modelSupportsVision(findKnownModel("nvidia-glm-5.3-flash")), true, "GLM-5.3-Flash supports multimodal image input");
+assert.equal(findKnownModel("nvidia-glm-5.3-flash").maxPageChars, 24000, "NVIDIA NIM requests use a conservative page-context budget");
 assert.equal(modelSupportsVision(null), true, "null model defaults to vision true");
 
 // ---------- 2b. Groq output caps (live-probed 2026-11-07) ----------

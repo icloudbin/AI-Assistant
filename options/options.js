@@ -1080,6 +1080,7 @@ async function exportSettings() {
       const inputValues = {
         apiKey: apiKeyInput.value.trim(),
         groqApiKey: groqApiKeyInput.value.trim(),
+        nvidiaApiKey: nvidiaApiKeyInput.value.trim(),
         tavilyApiKey: tavilyApiKeyInput.value.trim(),
       };
       for (const key of SETTINGS_BACKUP_SECRET_KEYS) {

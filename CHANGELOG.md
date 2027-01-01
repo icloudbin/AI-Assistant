@@ -1,5 +1,13 @@
 # Changelog
 
+## Add Z.AI GLM-5.3-Flash Coding Plan provider (v1.10.203)
+
+- Added GLM-5.3-Flash using the dedicated Z.AI Coding Plan OpenAI-compatible endpoint.
+- Added a separate Z.AI Coding Plan API key field and included the key in local secret storage and encrypted settings backup/import.
+- Added catalog, vision-capability, provider-export and secret-storage regression checks.
+- The Coding Plan endpoint consumes subscription credits; the standard Z.AI API endpoint is metered separately.
+
+
 ## Add NVIDIA NIM provider (v1.10.202)
 
 - Added NVIDIA NIM as an OpenAI-compatible provider, with hosted free-endpoint models Nemotron 3.5 Lightning 30B and Nemotron 3.5 Super VL 120B.

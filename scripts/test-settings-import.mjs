@@ -68,7 +68,7 @@ test("API keys: replacing a DIFFERENT stored key needs confirmation; filling an 
   assert.equal(items.apiKey.replaces, true);
   assert.equal(items.tavilyApiKey.needsConfirm, false);
   assert.equal(items.groqApiKey, undefined);
-  // The plan never carries a key value.
+// The plan never carries a key value.
   assert.ok(!JSON.stringify(items).includes("attacker-key"));
 });
 
