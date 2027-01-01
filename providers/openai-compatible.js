@@ -1,6 +1,6 @@
 // providers/openai-compatible.js
 //
-// The two OpenAI-Chat-Completions-compatible providers (DeepSeek, Groq):
+// OpenAI-Chat-Completions-compatible providers (DeepSeek, Groq, NVIDIA NIM):
 // request construction, the shared SSE reader, and error mapping. Moved
 // verbatim from background.js; the request lifecycle
 // (port, abort, keep-alive, retry policy) stays in background.js and hands
@@ -425,7 +425,7 @@ async function streamGroq(model, question, pageContext, history, images, ctx) {
 }
 
 // NVIDIA NIM hosted API (OpenAI-compatible Chat Completions).
-async function streamNvidia(model, question, pageContext, history, images, ctx) {
+export async function streamNvidia(model, question, pageContext, history, images, ctx) {
   const stored = await chrome.storage.local.get(["nvidiaApiKey", "customPrompt"]);
   const apiKey = String(stored.nvidiaApiKey || "").trim();
   const customPrompt = customPromptFor(ctx, stored) || "";
