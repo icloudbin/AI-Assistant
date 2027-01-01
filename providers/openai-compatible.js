@@ -449,6 +449,32 @@ async function streamNvidia(model, question, pageContext, history, images, ctx) 
   await readSse(resp, extractOpenAIDelta, ctx, openAICompatibleStreamError);
 }
 
+// Z.AI GLM Coding Plan endpoint (OpenAI-compatible Chat Completions).
+// This endpoint consumes the user's Coding Plan quota; it is not the metered
+// standard API endpoint at /api/paas/v4.
+async function streamZai(model, question, pageContext, history, images, ctx) {
+  const stored = await chrome.storage.local.get(["zaiApiKey", "customPrompt"]);
+  const apiKey = String(stored.zaiApiKey || "").trim();
+  const customPrompt = customPromptFor(ctx, stored) || "";
+  if (!apiKey) throw new Error(t(ctx.lang, "bg_error_apiKeyMissing_template", { provider: "Z.AI Coding Plan" }));
+
+  const body = {
+    model: model.apiModel,
+    messages: buildMessages(question, pageContext, history, customPrompt, images, ctx.lang, ctx.translateMode, { boundaryId: ctx.boundaryId, attachments: ctx.attachments, translationSource: ctx.translationSource, translationSections: ctx.translationSections }),
+    stream: true,
+  };
+  const resp = await fetchWithHeadersTimeout("https://api.z.ai/api/coding/paas/v4/chat/completions", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify(body),
+  }, ctx);
+  if (!resp.ok) throw preStreamHttpError(await providerHttpError(resp, ctx.lang), resp.status, resp.headers);
+  await readSse(resp, extractOpenAIDelta, ctx, openAICompatibleStreamError);
+}
+
 // Extracts content and optional reasoning/thinking deltas from an OpenAI-compatible chunk.
 export function extractOpenAIDelta(json) {
   const choice = json?.choices?.[0];
@@ -758,4 +784,4 @@ function openAICompatibleStreamError(json) {
   return String(error.message || JSON.stringify(error));
 }
 
-export { providerHttpError, streamDeepSeek, streamGroq, streamNvidia, readSse, openAICompatibleStreamError };
+export { providerHttpError, streamDeepSeek, streamGroq, streamNvidia, streamZai, readSse, openAICompatibleStreamError };
