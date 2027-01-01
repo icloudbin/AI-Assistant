@@ -37,6 +37,7 @@ import { isAutoWebResearchEnabled } from "../auto-web-research.js";
 const apiKeyInput = document.getElementById("apiKey");
 const groqApiKeyInput = document.getElementById("groqApiKey");
 const nvidiaApiKeyInput = document.getElementById("nvidiaApiKey");
+const zaiApiKeyInput = document.getElementById("zaiApiKey");
 const tavilyApiKeyInput = document.getElementById("tavilyApiKey");
 const customPromptInput = document.getElementById("customPrompt");
 const msgEl = document.getElementById("msg");
@@ -246,6 +247,7 @@ async function loadSavedApiSettings() {
     groqApiKey,
     groqKey,
     nvidiaApiKey,
+    zaiApiKey,
     tavilyApiKey,
     customPrompt,
   } = await chrome.storage.local.get([
@@ -253,6 +255,7 @@ async function loadSavedApiSettings() {
     "groqApiKey",
     "groqKey",
     "nvidiaApiKey",
+    "zaiApiKey",
     "tavilyApiKey",
     "customPrompt",
   ]);
@@ -260,6 +263,7 @@ async function loadSavedApiSettings() {
   apiKeyInput.value = apiKey || "";
   groqApiKeyInput.value = groqApiKey || groqKey || "";
   nvidiaApiKeyInput.value = nvidiaApiKey || "";
+  zaiApiKeyInput.value = zaiApiKey || "";
   tavilyApiKeyInput.value = tavilyApiKey || "";
   customPromptInput.value = customPrompt || "";
 }
@@ -275,6 +279,7 @@ document.getElementById("save").addEventListener("click", async (event) => {
   const key = apiKeyInput.value.trim();
   const groqKey = groqApiKeyInput.value.trim();
   const nvidiaKey = nvidiaApiKeyInput.value.trim();
+  const zaiKey = zaiApiKeyInput.value.trim();
   const tavilyKey = tavilyApiKeyInput.value.trim();
   const customPrompt = customPromptInput.value.trim();
 
@@ -285,6 +290,7 @@ document.getElementById("save").addEventListener("click", async (event) => {
       // Keep the legacy key name in sync so older installed builds can still read it.
       groqKey,
       nvidiaApiKey: nvidiaKey,
+      zaiApiKey: zaiKey,
       tavilyApiKey: tavilyKey,
       customPrompt,
     };
@@ -986,6 +992,7 @@ const SETTINGS_BACKUP_SECRET_KEYS = [
   "apiKey",
   "groqApiKey",
   "nvidiaApiKey",
+  "zaiApiKey",
   "tavilyApiKey",
 ];
 const SETTINGS_BACKUP_PLAIN_KEYS = [
@@ -1080,6 +1087,8 @@ async function exportSettings() {
       const inputValues = {
         apiKey: apiKeyInput.value.trim(),
         groqApiKey: groqApiKeyInput.value.trim(),
+        nvidiaApiKey: nvidiaApiKeyInput.value.trim(),
+        zaiApiKey: zaiApiKeyInput.value.trim(),
         tavilyApiKey: tavilyApiKeyInput.value.trim(),
       };
       for (const key of SETTINGS_BACKUP_SECRET_KEYS) {
