@@ -58,6 +58,7 @@ const RUNTIME_FILES = [
   "auto-web-research.js",
   "content.js",
   "models.js",
+  "provider-router.js",
   "storage-keys.js",
   "i18n.js",
   "settings-storage.js",
