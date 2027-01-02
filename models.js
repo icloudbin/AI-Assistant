@@ -146,12 +146,15 @@ export const MODELS = [
   // model is production, so an unknown ID never silently lands here.
   { id: "groq-qwen3.8-27b", label: "Groq: Qwen 3.8 27B", provider: "groq", apiModel: "qwen/qwen3.8-27b", preview: true, maxPageChars: 24000 },
   { id: "groq-gpt-oss-20b", label: "Groq: GPT-OSS 20B", provider: "groq", apiModel: "openai/gpt-oss-20b", vision: false, maxOutputTokens: 65536, maxPageChars: 24000 },
-  // NVIDIA API Catalog currently marks both models as available on a free hosted endpoint.
+  // NVIDIA API Catalog currently marks the model as available on a free hosted endpoint.
   // Keep a conservative page budget until the user's own free-tier limits are measured.
-  { id: "nvidia-nemotron-3.5-lightning-30b", label: "NVIDIA: Nemotron 3.5 Lightning 30B", provider: "nvidia", apiModel: "nvidia/nemotron-3.5-lightning-30b-a3b", vision: false, preview: true, maxOutputTokens: 32768, maxPageChars: 24000 },
   { id: "nvidia-nemotron-3.5-super-vl-120b", label: "NVIDIA: Nemotron 3.5 Super VL 120B", provider: "nvidia", apiModel: "nvidia/nemotron-3.5-super-vl-120b-a12b", preview: true, maxOutputTokens: 131072, maxPageChars: 24000 },
-  // NVIDIA-hosted free endpoint; uses the existing NVIDIA NIM API key.
-  { id: "nvidia-glm-5.3-flash", label: "NVIDIA NIM: GLM-5.3-Flash", provider: "nvidia", apiModel: "z-ai/glm-5.3-flash", preview: true, maxOutputTokens: 8192, maxPageChars: 24000 },
+  // Two NVIDIA NIM models were removed on 2027-01-01. z-ai/glm-5.3-flash: on
+  // the hosted endpoint it took 43-100 s to return the first byte of even a
+  // one-line reply, past the 60 s first-byte timeout, whatever the request size
+  // or settings. nvidia/nemotron-3.5-lightning-30b-a3b: it thinks by default and
+  // its reasoning is not shown, so 3.4-19.4 s passed before the first visible
+  // word of a one-line reply (13 s on a 3.8k-character page).
 ];
 
 // UI helper: tolerant lookup. Resolves legacy IDs and falls back to the default

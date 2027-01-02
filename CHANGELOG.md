@@ -1,5 +1,13 @@
 # Changelog
 
+## Remove the two slow NVIDIA NIM models (v1.11.1)
+
+- Removed two NVIDIA NIM models from the model dropdown: GLM-5.3-Flash and Nemotron 3.5 Lightning 30B. Nemotron 3.5 Super VL 120B, the NVIDIA NIM provider and its API key setting are unchanged.
+- GLM-5.3-Flash: on NVIDIA's hosted endpoint the model took 43 to 100 seconds to return the first byte of even a one-line reply (measured 2027-01-01, whatever the request size, streaming or thinking setting), so a request mostly ended with "The provider did not respond within 60 s." and otherwise waited about a minute for the first word.
+- Nemotron 3.5 Lightning 30B: the model thinks before it answers and the extension does not show reasoning, so 3.4 to 19.4 seconds passed before the first visible word of a one-line reply, and 13 seconds for a summary of a 3,800-character page. Super VL 120B answered the same requests in 0.6 to 4.2 seconds.
+- An installation that had a removed model selected falls back to the default model the next time the side panel opens. Conversations that a removed model answered still open.
+- Regression tests updated for the five-model catalog; build bumped to 1.11.1.
+
 ## Fix NVIDIA NIM routing, model output limits and regression coverage (v1.10.205)
 
 - Fixed the background Provider allowlist so NVIDIA NIM models can reach the existing `streamNvidia()` request handler.

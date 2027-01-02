@@ -22,8 +22,8 @@ import {
 import { SUPPORTED_PROVIDERS } from "../provider-router.js";
 
 // ---------- 1. Catalog integrity & constants ----------
-// Seven models: DeepSeek, three Groq models and three NVIDIA NIM models.
-assert.ok(Array.isArray(MODELS) && MODELS.length === 7, "MODELS has exactly seven supported models");
+// Five models: DeepSeek, three Groq models and one NVIDIA NIM model.
+assert.ok(Array.isArray(MODELS) && MODELS.length === 5, "MODELS has exactly five supported models");
 assert.deepEqual(SUPPORTED_PROVIDERS, ["deepseek", "groq", "nvidia"], "the router's provider allowlist is explicit and contains no retired Z.AI provider");
 assert.ok(MODELS.every((m) => SUPPORTED_PROVIDERS.includes(m.provider)), "every catalog model uses a provider accepted by the background router");
 assert.equal(MAX_PAGE_CONTEXT_CHARS, 120000, "MAX_PAGE_CONTEXT_CHARS is 120,000");
@@ -47,17 +47,11 @@ assert.equal(modelSupportsVision(findKnownModel("groq-qwen3.8-27b")), true, "gro
 assert.equal(modelSupportsVision(findKnownModel("groq-gpt-oss-20b")), false, "groq-gpt-oss-20b is text-only");
 
 assert.equal(modelSupportsVision(findKnownModel("deepseek-flash")), true, "deepseek-flash accepts vision");
-assert.equal(modelSupportsVision(findKnownModel("nvidia-nemotron-3.5-lightning-30b")), false, "Nemotron Lightning is text-only");
 assert.equal(modelSupportsVision(findKnownModel("nvidia-nemotron-3.5-super-vl-120b")), true, "Nemotron Super VL accepts image input");
-assert.equal(findKnownModel("nvidia-nemotron-3.5-lightning-30b").apiModel, "nvidia/nemotron-3.5-lightning-30b-a3b");
 assert.equal(findKnownModel("nvidia-nemotron-3.5-super-vl-120b").apiModel, "nvidia/nemotron-3.5-super-vl-120b-a12b");
-assert.equal(findKnownModel("nvidia-glm-5.3-flash").apiModel, "z-ai/glm-5.3-flash");
-assert.equal(findKnownModel("nvidia-glm-5.3-flash").provider, "nvidia");
-assert.equal(modelSupportsVision(findKnownModel("nvidia-glm-5.3-flash")), true, "GLM-5.3-Flash supports multimodal image input");
-assert.equal(findKnownModel("nvidia-glm-5.3-flash").maxPageChars, 24000, "NVIDIA NIM requests use a conservative page-context budget");
-assert.equal(findKnownModel("nvidia-nemotron-3.5-lightning-30b").maxOutputTokens, 32768, "NVIDIA API reference maximum for Nemotron Lightning");
+assert.equal(findKnownModel("nvidia-nemotron-3.5-super-vl-120b").maxPageChars, 24000, "NVIDIA NIM requests use a conservative page-context budget");
 assert.equal(findKnownModel("nvidia-nemotron-3.5-super-vl-120b").maxOutputTokens, 131072, "NVIDIA API reference hosted completion cap for Nemotron Super VL");
-assert.equal(findKnownModel("nvidia-glm-5.3-flash").maxOutputTokens, 8192, "GLM uses a conservative app-level cap where NVIDIA publishes no maximum");
+assert.ok(MODELS.every((m) => !/^z-ai\//.test(m.apiModel)), "no Z.AI model remains in the catalog");
 assert.equal(modelSupportsVision(null), true, "null model defaults to vision true");
 
 // ---------- 2b. Groq output caps (live-probed 2026-11-07) ----------
@@ -86,6 +80,15 @@ assert.equal(resolveModelId("deepseek-v4-flash"), "deepseek-flash", "legacy alia
 for (const legacy of ["openrouter-free", "openrouter-free-auto", "openrouter-deepseek-v4.1-flash-1017-free"]) {
   assert.equal(resolveModelId(legacy), MODELS[0].id, `removed OpenRouter id ${legacy} falls back to the default model`);
   assert.equal(findKnownModel(legacy), undefined, `removed OpenRouter id ${legacy} is not a known model`);
+}
+// Two NVIDIA NIM models were removed (2027-01-01): GLM-5.3-Flash and Nemotron
+// 3.5 Lightning 30B. Neither id is aliased, so an installation that had one of
+// them selected falls back to the default model.
+for (const [legacy, label] of [["nvidia-glm-5.3-flash", "NVIDIA NIM: GLM-5.3-Flash"], ["nvidia-nemotron-3.5-lightning-30b", "NVIDIA: Nemotron 3.5 Lightning 30B"]]) {
+  assert.equal(resolveModelId(legacy), MODELS[0].id, `removed id ${legacy} falls back to the default model`);
+  assert.equal(findKnownModel(legacy), undefined, `removed id ${legacy} is not a known model`);
+  assert.equal(findModelById(legacy).id, MODELS[0].id, `tolerant lookup falls back for the removed id ${legacy}`);
+  assert.equal(findModelIdByLabel(label), null, `removed label ${label} is not matched`);
 }
 assert.equal(resolveModelId("unknown-model-xyz"), MODELS[0].id, "unknown falls back to default model");
 assert.equal(resolveModelId(""), MODELS[0].id, "empty id falls back to default model");

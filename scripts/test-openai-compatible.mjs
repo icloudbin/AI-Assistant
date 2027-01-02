@@ -720,11 +720,11 @@ assert.equal(openAICompatibleStreamError({ error: { code: 500 } }), '{"code":500
   globalThis.chrome = { storage: { local: { get: async () => ({ nvidiaApiKey: " nv_test_key " }) } } };
   try {
     const nvidiaModels = MODELS.filter((m) => m.provider === "nvidia");
-    assert.equal(nvidiaModels.length, 3, "all three NVIDIA models are exercised");
+    assert.equal(nvidiaModels.length, 1, "the NVIDIA model is exercised");
     for (const model of nvidiaModels) {
       const ctx = makeCtx();
       ctx.safePost = () => {};
-      const images = model.id === "nvidia-nemotron-3.5-super-vl-120b" || model.id === "nvidia-glm-5.3-flash"
+      const images = model.id === "nvidia-nemotron-3.5-super-vl-120b"
         ? [{ name: "chart.png", dataUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB" },
            { name: "photo.jpg", dataUrl: "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD" }]
         : [];

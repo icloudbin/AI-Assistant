@@ -1,6 +1,6 @@
 # AI Assistant
 
-A Chromium side-panel extension (Manifest V3, Chrome 116 or newer) that answers questions about the current page, attached files and your own prompts, using DeepSeek, Groq and NVIDIA NIM with your own API keys. GLM-5.3-Flash is available through NVIDIA NIM and uses the NVIDIA API key. A Tavily key is optional and adds web research. The version is in `manifest.json`.
+A Chromium side-panel extension (Manifest V3, Chrome 116 or newer) that answers questions about the current page, attached files and your own prompts, using DeepSeek, Groq and NVIDIA NIM with your own API keys. A Tavily key is optional and adds web research. The version is in `manifest.json`.
 
 ## Documentation
 
