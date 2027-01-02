@@ -134,6 +134,28 @@ export function translationSectionMarkerLabel(line) {
 // Leaving it unset avoids artificially capping Dev Tier keys, while streamGroq
 // dynamically clamps max_completion_tokens to the advertised OTPM Limit when
 // an admission 429 occurs.
+//
+// maxImages: the most image parts ONE request to the model may carry, counted
+// over the whole request - the user's attached images, the page images and the
+// screenshot together. Only a model whose provider refuses more declares it.
+// Groq's Qwen 3.8 27B answers HTTP 400 "Too many images provided. This model
+// supports up to 3 images" (probed live 2027-01-02: 3 images in one message
+// HTTP 200; 4 and 5 HTTP 400; 2 + 2 spread over two messages HTTP 400 as well).
+// A quick action on a visual page carries up to 4 page images plus the
+// screenshot (page-images.js and sidepanel.js), so it failed on that model
+// every time. DeepSeek accepted 5 images in the same probe and declares
+// nothing; NVIDIA's image input answered HTTP 503 that day, so no limit is
+// known for it.
+//
+// The count is not the only limit. Groq's free tier (`on_demand`) also admits
+// only 7,000 input tokens a minute for Qwen 3.8 27B, and its admission check
+// charges every image a flat ~2,050 of them whatever its size. With the
+// extension's instructions and a short page (1,404 tokens) two images pass and
+// three are refused: HTTP 413 "Request too large ... (ITPM): Limit 7000,
+// Requested 7554" (measured 2027-01-02 with the real endpoint). `maxImages`
+// is the model's own count limit, valid on every tier; the token limit of a
+// tier is not modelled here - when a provider refuses a request as too large
+// with the page visuals, background.js sends it once more without them.
 export const DEFAULT_MAX_PAGE_CHARS = MAX_PAGE_CONTEXT_CHARS;
 export const MODELS = [
   { id: "deepseek-flash", label: "DeepSeek V4.1 Flash", provider: "deepseek", apiModel: "deepseek-flash", thinking: "enabled", maxPageChars: MAX_PAGE_CONTEXT_CHARS },
@@ -144,7 +166,7 @@ export const MODELS = [
   // localized error instead of the raw HTTP excerpt - see
   // isModelUnavailableError() in providers/openai-compatible.js. The default
   // model is production, so an unknown ID never silently lands here.
-  { id: "groq-qwen3.8-27b", label: "Groq: Qwen 3.8 27B", provider: "groq", apiModel: "qwen/qwen3.8-27b", preview: true, maxPageChars: 24000 },
+  { id: "groq-qwen3.8-27b", label: "Groq: Qwen 3.8 27B", provider: "groq", apiModel: "qwen/qwen3.8-27b", preview: true, maxPageChars: 24000, maxImages: 3 },
   { id: "groq-gpt-oss-20b", label: "Groq: GPT-OSS 20B", provider: "groq", apiModel: "openai/gpt-oss-20b", vision: false, maxOutputTokens: 65536, maxPageChars: 24000 },
   // NVIDIA API Catalog currently marks the model as available on a free hosted endpoint.
   // Keep a conservative page budget until the user's own free-tier limits are measured.
@@ -181,6 +203,15 @@ export function findKnownModel(id) {
 // no vision flag.
 export function modelSupportsVision(model) {
   return model?.vision !== false;
+}
+
+// The most image parts one request to this model may carry; Infinity when the
+// catalog declares no limit (see maxImages above). Shared by the side panel,
+// which sizes what it sends, and the background worker, which enforces it
+// right before the provider request is built.
+export function modelMaxImages(model) {
+  const limit = Number(model?.maxImages);
+  return Number.isSafeInteger(limit) && limit > 0 ? limit : Infinity;
 }
 
 // Keep compatibility with sidepanel.js and restored conversations from older builds.

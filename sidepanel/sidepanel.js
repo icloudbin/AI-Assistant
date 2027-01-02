@@ -1,5 +1,5 @@
 // sidepanel/sidepanel.js —— Fixed version: no trailing spaces; keeps import "../models.js"; API Key configuration moved to Settings
-import { MODELS, MAX_PAGE_CONTEXT_CHARS, findModelById, findKnownModel, resolveModelId, findModelIdByLabel, modelSupportsVision, cutAtCodePointBoundary, translationSectionMarker } from "../models.js";
+import { MODELS, MAX_PAGE_CONTEXT_CHARS, findModelById, findKnownModel, resolveModelId, findModelIdByLabel, modelSupportsVision, modelMaxImages, cutAtCodePointBoundary, translationSectionMarker } from "../models.js";
 import {
   HISTORY_STORAGE_KEY,
   HISTORY_GENERATION_STORAGE_KEY,
@@ -1474,13 +1474,17 @@ async function getActivePageContext(retryCount = 0, format = null, excludeCommen
   return null;
 }
 
-async function fetchPageImages(imageUrls, tabId) {
+// `maxCount`: the most page images this request may carry - the extension's
+// own cap (PAGE_IMAGE_MAX_COUNT), or the model's per-request image limit when
+// it is lower (models.js maxImages). Twice as many candidates are tried,
+// because a source can refuse the in-page read.
+async function fetchPageImages(imageUrls, tabId, maxCount = PAGE_IMAGE_MAX_COUNT) {
   if (!Array.isArray(imageUrls) || !imageUrls.length || !Number.isInteger(tabId)) {
-    return { images: [], skipped: 0, requested: 0 };
+    return { images: [], skipped: 0, dropped: 0, requested: 0 };
   }
   const requested = [...new Set(imageUrls.filter((url) => typeof url === "string" && /^https?:\/\//i.test(url)))]
-    .slice(0, PAGE_IMAGE_MAX_COUNT * 2);
-  if (!requested.length) return { images: [], skipped: 0, requested: 0 };
+    .slice(0, maxCount * 2);
+  if (!requested.length) return { images: [], skipped: 0, dropped: 0, requested: 0 };
   try {
     // The overall deadline is handed to the page: a slow image host cannot
     // outlive the budget even though a running executeScript is not
@@ -1490,11 +1494,11 @@ async function fetchPageImages(imageUrls, tabId) {
       func: fetchImagesInPage,
       args: [requested, PAGE_IMAGE_FETCH_TIMEOUT_MS, Date.now() + PAGE_IMAGE_TOTAL_BUDGET_MS, PAGE_IMAGE_MAX_BYTES],
     }), PAGE_IMAGE_TOTAL_BUDGET_MS + 2000);
-    return collectPageImageResults(requested, injection?.[0]?.result);
+    return collectPageImageResults(requested, injection?.[0]?.result, { maxCount });
   } catch (err) {
     // Restricted pages (chrome://, the Web Store) refuse script injection.
     console.debug("[AI Assistant] Unable to collect webpage images:", err);
-    return { images: [], skipped: requested.length, requested: requested.length };
+    return { images: [], skipped: requested.length, dropped: 0, requested: requested.length };
   }
 }
 
@@ -3504,6 +3508,22 @@ async function handleSubmit(e, forcedQuestion = null, forcedIncludePageContext =
     addBubble("error", t(currentLang, "error_modelNoImages_template", { model: selectedModel.label }));
     return;
   }
+  // A model with a per-request image limit (catalog `maxImages`) refuses the
+  // WHOLE request when more images than it takes go out: "HTTP 400 Too many
+  // images provided. This model supports up to 3 images" (Groq's Qwen 3.8 27B).
+  // The user's own images are never dropped silently to fit - the request is
+  // refused up front, the same way as for a text-only model, and the draft and
+  // the attachments stay. (The automatic page visuals are sized to the limit
+  // instead, see below.)
+  const maxImages = modelMaxImages(selectedModel);
+  if (readyImagesNow.length > maxImages && !translateImagesUnused) {
+    addBubble("error", t(currentLang, "error_modelTooManyImages_template", {
+      model: selectedModel.label,
+      max: String(maxImages),
+      count: String(readyImagesNow.length),
+    }));
+    return;
+  }
   pendingModelLabel = selectedModel.label;
   pendingModelId = selectedModel.id;
   const requestId = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
@@ -3761,6 +3781,7 @@ async function handleSubmit(e, forcedQuestion = null, forcedIncludePageContext =
     }
     let automaticPageImages = [];
     let pageImagesSkipped = 0;
+    let pageImagesDropped = 0;
     let pageImagesRequested = 0;
     let pageScreenshot = null;
     // Page images/screenshots are optional extra context. Text-only models (the
@@ -3772,18 +3793,37 @@ async function handleSubmit(e, forcedQuestion = null, forcedIncludePageContext =
     // themselves are unaffected.
     // (`attachPageVisuals` was worked out before the page question, which says
     // when a screenshot would go too.)
+    //
+    // The page visuals and the user's images share the model's per-request
+    // image limit (catalog `maxImages`; Groq's Qwen 3.8 27B takes 3 in the
+    // whole request). A quick action on a visual page used to send up to 4 page
+    // images plus the screenshot and fail on that model with HTTP 400. The
+    // block below runs only without user images (they take the whole budget
+    // and are checked before anything is cleared), so the page images may use
+    // all of it: they are the page's own content and go first, in document
+    // order; the screenshot takes the slot they leave free.
+    const pageImageCap = Math.min(PAGE_IMAGE_MAX_COUNT, maxImages);
+    // Only a cap tighter than the extension's own is the model's limit. Images
+    // left out by it are reported as such; left out by the extension's own cap
+    // they count as skipped, as before.
+    const cappedByModel = pageImageCap < PAGE_IMAGE_MAX_COUNT;
     if (attachPageVisuals && sendPage && pageContextValid && !userImageCount && translateMode !== true) {
-      const pageImages = await fetchPageImages(pageContext.imageUrls, pageContext.tabId);
+      const pageImages = await fetchPageImages(pageContext.imageUrls, pageContext.tabId, pageImageCap);
       automaticPageImages = pageImages.images;
       pageImagesSkipped = pageImages.skipped;
+      pageImagesDropped = cappedByModel ? pageImages.dropped : 0;
       pageImagesRequested = pageImages.requested;
       const currentTab = await getCurrentActiveTab();
       if (currentTab?.id !== pageContext.tabId || String(currentTab?.url || "") !== pageContext.url) {
         automaticPageImages = [];
         pageImagesSkipped = 0;
+        pageImagesDropped = 0;
       }
     }
-    if (attachPageVisuals && sendPage && !userImageCount && translateMode !== true) {
+    // No slot left: the page images already fill the MODEL'S image limit, so
+    // the screenshot would only be dropped again. A model without a limit
+    // keeps the screenshot next to the full set of page images, as before.
+    if (attachPageVisuals && sendPage && !userImageCount && translateMode !== true && (!cappedByModel || automaticPageImages.length < pageImageCap)) {
       // Capture a visible-page image in addition to individually fetched <img>
       // elements. This also covers pages whose text extraction failed but whose
       // visible content is an image or canvas - but only of the tab the user
@@ -3799,13 +3839,26 @@ async function handleSubmit(e, forcedQuestion = null, forcedIncludePageContext =
       if (abandonedRequestIds.delete(requestId)) rollbackSubmit();
       return;
     }
-    if (pageImagesSkipped > 0) {
+    // Images the model's limit left out loaded fine: they are announced as
+    // what they are, and the load-failure notice counts the unreadable rest.
+    const pageImagesUnreadable = pageImagesSkipped - pageImagesDropped;
+    if (pageImagesUnreadable > 0) {
       // Page images are fetched in the page's own context, so sources that
       // refuse cross-origin reads (or exceed the caps, or time out) are
       // skipped - say so instead of dropping them silently.
       addBubble("notice", t(currentLang, "pageImages_skippedNotice_template", {
-        skipped: String(pageImagesSkipped),
+        skipped: String(pageImagesUnreadable),
         total: String(pageImagesRequested),
+      }));
+    }
+    if (pageImagesDropped > 0) {
+      // The model takes fewer images than the page has: what was left out is
+      // said here, not dropped silently.
+      addBubble("notice", t(currentLang, "sp_notice_pageImagesModelLimit_template", {
+        model: selectedModel.label,
+        max: String(maxImages),
+        sent: String(automaticPageImages.length),
+        dropped: String(pageImagesDropped),
       }));
     }
     const pageVisualInputCount = automaticPageImages.length + (pageScreenshot ? 1 : 0);
@@ -3889,6 +3942,12 @@ function stripPageDerivedHistory(messages) {
     }
     const pageIncludedSeparately = sendPage && !imageOnlyQuickAction
       && !(translateMode === true && typeof translateSource === "string" && translateSource.trim());
+    // In priority order: the user's own images, then the page's images, then
+    // the screenshot. Never more image parts than the model takes in one
+    // request (catalog `maxImages`): everything above already fits this, the
+    // cut is what makes it hold whatever else changes.
+    const userImagesForRequest = readyAttachments.filter((a) => a.kind === "image" && a.dataUrl && !translateImagesUnused).map((a) => ({ name: a.name, dataUrl: a.dataUrl }));
+    const requestImages = [...userImagesForRequest, ...automaticPageImages, ...(pageScreenshot ? [pageScreenshot] : [])].slice(0, maxImages);
     const askMessage = {
       type: "ASK",
       payload: {
@@ -3910,11 +3969,11 @@ function stripPageDerivedHistory(messages) {
         // on the next follow-up after a page change. Fact Check and Translate
         // are self-contained and never carry prior history.
         history: (factCheck === true || translateMode === true || isolateHistory === true) ? [] : historyForApi,
-        images: [
-          ...readyAttachments.filter((a) => a.kind === "image" && a.dataUrl && !translateImagesUnused).map((a) => ({ name: a.name, dataUrl: a.dataUrl })),
-          ...automaticPageImages,
-          ...(pageScreenshot ? [pageScreenshot] : []),
-        ],
+        images: requestImages,
+        // How many of the images at the END of the list are the automatic page
+        // visuals. They are optional context: when the provider refuses the
+        // request as too large, the worker sends it once more without them.
+        pageVisuals: requestImages.length - userImagesForRequest.length,
         // Send the exact model selected at submit time.
         modelId: selectedModel.id,
         factCheck: factCheck

@@ -1,5 +1,18 @@
 # Changelog
 
+## Fix Qwen image limit and retry oversized requests without page visuals (v1.11.2)
+
+- Fixed "HTTP 400 Too many images provided. This model supports up to 3 images" on Groq: Qwen 3.8 27B. With "Page screenshot and images" switched on, the quick actions (Summarize, Translate, Explain, Key Points, Fact Check) sent up to 4 page images plus the visible-page screenshot. That model takes at most 3 image parts in one request (checked live 2027-01-02: 3 images in one message HTTP 200; 4 and 5 HTTP 400; 2 + 2 spread over two messages HTTP 400 as well), so "Explain the web page" failed every time on an image-rich page.
+- The model catalog now carries a per-request image limit (`maxImages` in models.js). Only Qwen 3.8 27B declares one (3). For such a model a request keeps at most that many images: the user's own attached images first, then the page's images in document order, then the screenshot in a slot the page images leave free. A page image beyond the limit is no longer fetched, and the panel says how many page images were sent and how many were left out (six languages).
+- Images the user attaches themselves are never dropped to fit the limit. With more attached than the model accepts, the request is refused before anything is sent or cleared ("The selected model (…) accepts at most 3 images per request, but 4 are attached…"), the same way as for a text-only model; the attachments and the draft stay.
+- The background worker cuts the image list to the model's limit again right before the provider request is built, so no caller can exceed it.
+- Models without a declared limit are unchanged. DeepSeek accepted 5 images in the same check; NVIDIA's image input answered HTTP 503 that day, so no limit is known for it.
+- When the provider refuses a request as too large with the page's images, the request is sent once more without them, and the user is told. This is needed because of a second limit, measured the same day on Groq's free tier (`on_demand`): Qwen 3.8 27B admits 7,000 input tokens a minute, and the admission check charges every image a flat ~2,050 of them whatever its size (the billed count is lower: 1,282 for a small image, 1,794 for a 1280×800 screenshot). With the extension's instructions and a short page (1,404 tokens) two images pass (HTTP 200) and three are refused: HTTP 413 "Request too large … (ITPM): Limit 7000, Requested 7554". With the image count capped alone, a page with three or more usable images still got no answer on that tier, and a page with two usable images (two page images plus the screenshot) was refused as before.
+- The page visuals are optional context: the panel counts them for the worker (`pageVisuals`), and on such a refusal the worker sends the request again without them and without the question's note that visuals are attached. Once only, only before any text was shown, never for a rate refusal, and never an image the user attached.
+- Live check with the real endpoint (2027-01-02), same five-image page and "Explain": HTTP 400 before the fix (5 image parts); HTTP 413 with the count capped alone (3 parts); an answer with the retry (3 parts → HTTP 413, then 0 parts → HTTP 200).
+- Added unit, worker and Playwright regression tests. The browser tests run against a stand-in for Groq that refuses a fourth image with the real endpoint's message and models the free tier's input admission.
+- Build bumped to 1.11.2.
+
 ## Remove the two slow NVIDIA NIM models (v1.11.1)
 
 - Removed two NVIDIA NIM models from the model dropdown: GLM-5.3-Flash and Nemotron 3.5 Lightning 30B. Nemotron 3.5 Super VL 120B, the NVIDIA NIM provider and its API key setting are unchanged.

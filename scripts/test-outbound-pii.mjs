@@ -834,6 +834,110 @@ delete store.customPrompt;
   check("Groq pageCap truncation keeps VISIBLE FORM FIELDS", r.final.type === "DONE" && modelBody.includes("FORMVALUE_KEEP_MARK") && r.notices.some((n) => /24,?000|first/i.test(n)), `final=${r.final.type} notices=${r.notices.join("|")}`);
 }
 
+// Per-request image limit (catalog `maxImages`): whatever a caller puts on the
+// payload, the worker sends a model at most as many image parts as it accepts.
+// Groq's Qwen 3.8 27B refuses the whole request with HTTP 400 "Too many images
+// provided.  This model supports up to 3 images" (live-probed 2027-01-02).
+{
+  const png = (n) => `data:image/png;base64,${Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, n, n, n, n]).toString("base64")}`;
+  const images = Array.from({ length: 5 }, (_, i) => ({ name: `img${i + 1}.png`, dataUrl: png(i + 1) }));
+  const imageUrlsOf = (sent) => {
+    const body = sent.filter((s) => !s.url.includes("tavily")).map((s) => s.body).join(" ");
+    return JSON.parse(body).messages.at(-1).content.filter((p) => p.type === "image_url").map((p) => p.image_url.url);
+  };
+  r = await ask({ question: "Explain the attached images.", modelId: "groq-qwen3.8-27b", images, noWebResearch: true });
+  const kept = imageUrlsOf(r.sent);
+  check("Qwen image limit: at most 3 image parts reach the provider", r.final.type === "DONE" && kept.length === 3, `final=${r.final.type} parts=${kept.length}`);
+  check("Qwen image limit: the first images are kept, in order", kept.join("|") === images.slice(0, 3).map((i) => i.dataUrl).join("|"));
+  check("Qwen image limit: the visual block counts the parts actually sent", r.sent.some((s) => s.body.includes("Count: 3.")) && !r.sent.some((s) => s.body.includes(images[3].dataUrl)));
+  // Control: a model that declares no limit still gets all five.
+  r = await ask({ question: "Explain the attached images.", modelId: "deepseek-flash", images, noWebResearch: true });
+  check("control: deepseek-flash receives all five image parts", r.final.type === "DONE" && imageUrlsOf(r.sent).length === 5, `final=${r.final.type}`);
+}
+
+// Size refusal with page visuals (measured live 2027-01-02 on Groq's free tier:
+// every image is estimated at ~2,050 input tokens against 7,000 a minute, so a
+// request with three page images is HTTP 413 "Request too large ... (ITPM)"
+// although Qwen takes three images). Page visuals are optional context: the
+// request is sent ONCE more without them, the panel is told, and the question
+// loses its note that current-page visuals are attached.
+{
+  // The filter's restorer holds text back; off, so that "was anything shown
+  // before the failure?" is read straight from the CHUNKs.
+  const filterBefore = store.piiFilterEnabled;
+  store.piiFilterEnabled = false;
+  const png = (n) => `data:image/png;base64,${Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, n, n, n, n]).toString("base64")}`;
+  const pageImages = Array.from({ length: 3 }, (_, i) => ({ name: `Web image ${i + 1}`, dataUrl: png(i + 1) }));
+  const userImage = { name: "mine.png", dataUrl: png(9) };
+  const NOTE = "\n\n[CURRENT PAGE VISUALS]\n3 current-page visual inputs are attached. Analyze and incorporate the visible page images when they are relevant.\n[/CURRENT PAGE VISUALS]";
+  const question = `Explain the current page clearly.${NOTE}`;
+  const json = (value, status) => new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
+  const tooLarge = () => json({ error: { message: "Request too large for model `qwen/qwen3.8-27b` on input tokens per minute (ITPM): Limit 7000, Requested 7554", type: "invalid_request_error" } }, 413);
+  const answer = () => 'data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n';
+  const refuseThenAnswer = () => { let calls = 0; return () => (++calls === 1 ? tooLarge() : answer()); };
+  const modelBodies = (r) => r.sent.filter((s) => !s.url.includes("tavily")).map((s) => s.body);
+  const lastContent = (body) => JSON.parse(body).messages.at(-1).content;
+  const lastUser = (body) => { const content = lastContent(body); return typeof content === "string" ? content : content.map((p) => p.text || "").join(""); };
+  const imageUrls = (body) => { const content = lastContent(body); return Array.isArray(content) ? content.filter((p) => p.type === "image_url").map((p) => p.image_url.url) : []; };
+  const payload = { question, modelId: "groq-qwen3.8-27b", noWebResearch: true };
+
+  providerReply = refuseThenAnswer();
+  r = await ask({ ...payload, images: pageImages, pageVisuals: 3 });
+  let bodies = modelBodies(r);
+  check("size refusal with page visuals: answered by the retry", r.final.type === "DONE" && r.out === "ok", `final=${r.final.type} out=${JSON.stringify(r.out)}`);
+  check("size refusal with page visuals: exactly one more request", bodies.length === 2, `provider requests=${bodies.length}`);
+  check("the refused attempt carried the page visuals", bodies.length === 2 && imageUrls(bodies[0]).length === 3);
+  check("the retry carries no image", bodies.length === 2 && imageUrls(bodies[1]).length === 0);
+  check("the retry's question lost the page-visuals note and kept the request", bodies.length === 2 && !lastUser(bodies[1]).includes("CURRENT PAGE VISUALS") && lastUser(bodies[1]).includes("Explain the current page clearly."), JSON.stringify(bodies[1] && lastUser(bodies[1]).slice(0, 200)));
+  check("the panel is told what was left out", r.notices.length === 1 && /too large with the 3 current-page image/.test(r.notices[0]), JSON.stringify(r.notices));
+
+  // The user's own image is never dropped: only the page visuals at the end
+  // of the list go. (Three images in all: Qwen takes three.)
+  providerReply = refuseThenAnswer();
+  r = await ask({ ...payload, images: [userImage, ...pageImages.slice(0, 2)], pageVisuals: 2 });
+  bodies = modelBodies(r);
+  check("size refusal: the user's own image stays on the retry", r.final.type === "DONE" && bodies.length === 2 && imageUrls(bodies[0]).length === 3 && JSON.stringify(imageUrls(bodies[1])) === JSON.stringify([userImage.dataUrl]), JSON.stringify(bodies.map(imageUrls)));
+  check("size refusal: the notice counts the page visuals only", r.notices.length === 1 && /too large with the 2 current-page image/.test(r.notices[0]), JSON.stringify(r.notices));
+
+  // A second refusal is reported; there is no third attempt.
+  providerReply = tooLarge;
+  r = await ask({ ...payload, images: pageImages, pageVisuals: 3 });
+  check("a second refusal is reported after the one retry", r.final.type === "ERROR" && modelBodies(r).length === 2 && /HTTP 413/.test(r.final.error || ""), `final=${r.final.type} requests=${modelBodies(r).length}`);
+
+  // Not a size refusal: no retry, no notice.
+  providerReply = () => json({ error: { message: "Internal server error" } }, 500);
+  r = await ask({ ...payload, images: pageImages, pageVisuals: 3 });
+  check("a refusal that is not about size is not retried", r.final.type === "ERROR" && modelBodies(r).length === 1 && r.notices.length === 0, `final=${r.final.type} requests=${modelBodies(r).length} notices=${JSON.stringify(r.notices)}`);
+
+  // Nothing is retried once text was shown: a size error reported after a chunk.
+  providerReply = () => new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"partial"}}]}\n\ndata: {"error":{"message":"This model\'s maximum context length is 131072 tokens. However, you requested 140000 tokens."}}\n\n'));
+      controller.close();
+    },
+  }), { status: 200, headers: { "content-type": "text/event-stream" } });
+  r = await ask({ ...payload, images: pageImages, pageVisuals: 3 });
+  check("nothing is retried after text was shown", r.final.type === "ERROR" && modelBodies(r).length === 1 && r.out === "partial", `final=${r.final.type} requests=${modelBodies(r).length} out=${JSON.stringify(r.out)}`);
+
+  // Without page visuals on the request the refusal is reported as before.
+  providerReply = refuseThenAnswer();
+  r = await ask({ ...payload, images: pageImages });
+  check("a size refusal without page visuals is not retried", r.final.type === "ERROR" && modelBodies(r).length === 1 && /HTTP 413/.test(r.final.error || ""), `final=${r.final.type} requests=${modelBodies(r).length}`);
+  providerReply = refuseThenAnswer();
+  r = await ask({ ...payload, images: pageImages, pageVisuals: "3" });
+  check("a pageVisuals count that is not an integer is ignored", r.final.type === "ERROR" && modelBodies(r).length === 1, `final=${r.final.type} requests=${modelBodies(r).length}`);
+
+  // A count longer than the list counts for what the list holds.
+  providerReply = refuseThenAnswer();
+  r = await ask({ ...payload, images: pageImages, pageVisuals: 99 });
+  bodies = modelBodies(r);
+  check("an oversized pageVisuals count is cut to the images present", r.final.type === "DONE" && bodies.length === 2 && imageUrls(bodies[1]).length === 0, `final=${r.final.type} requests=${bodies.length}`);
+
+  providerReply = () => 'data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n';
+  store.piiFilterEnabled = filterBefore;
+  if (filterBefore === undefined) delete store.piiFilterEnabled;
+}
+
 // Filter off: the same data must pass through unchanged (proves the test can detect leaks).
 store.piiFilterEnabled = false;
 const off = await ask({ question: "x", pageContext, noWebResearch: true });

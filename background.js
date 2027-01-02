@@ -1,5 +1,5 @@
 // background.js (root directory)
-import { findKnownModel, DEFAULT_MAX_PAGE_CHARS, MAX_PAGE_CONTEXT_CHARS, cutAtCodePointBoundary, truncatePageContextText, stripFormFieldsSection, isTranslationSectionMarker, translationSectionMarkerLabel } from "./models.js";
+import { findKnownModel, DEFAULT_MAX_PAGE_CHARS, MAX_PAGE_CONTEXT_CHARS, cutAtCodePointBoundary, truncatePageContextText, stripFormFieldsSection, isTranslationSectionMarker, translationSectionMarkerLabel, modelMaxImages } from "./models.js";
 import { AUTO_WEB_RESEARCH_KEY, LANGUAGE_STORAGE_KEY, PENDING_CONTEXT_ACTION_KEY } from "./storage-keys.js";
 import { getStoredLanguage, t } from "./i18n.js";
 import { restoreSettingsFromBackupOnce } from "./settings-storage.js";
@@ -557,6 +557,10 @@ chrome.runtime.onConnect.addListener((port) => {
     activeAbortController = abortController;
     let pageSentChars = 0;
     let requestWasTranslation = false;
+    // Reply text shown so far. A request can only be sent again (without its
+    // page visuals, see below) while nothing was shown: streamed output cannot
+    // be taken back.
+    let streamedChars = 0;
     // Hoisted so the catch below can flush text the PII placeholder restorer
     // was still holding back when the request failed mid-stream (ctx is
     // declared inside the try block and is invisible to the catch).
@@ -569,7 +573,7 @@ chrome.runtime.onConnect.addListener((port) => {
       // settled promise.
       await restoreSettingsFromBackupOnce();
       if (abortController.signal.aborted) return;
-      let { question, pageContext, includePageContext, history, attachments = [], images = [], modelId, factCheck, noWebResearch = false, forceWebResearch = false, translateMode = false, translateSource = null, translateSourceTruncated = false, translateTarget = null } = msg.payload;
+      let { question, pageContext, includePageContext, history, attachments = [], images = [], pageVisuals = 0, modelId, factCheck, noWebResearch = false, forceWebResearch = false, translateMode = false, translateSource = null, translateSourceTruncated = false, translateTarget = null } = msg.payload;
       requestWasTranslation = translateMode === true;
       const lang = await getStoredLanguage();
       if (abortController.signal.aborted) return;
@@ -668,9 +672,30 @@ chrome.runtime.onConnect.addListener((port) => {
         // evidence); the trusted instruction names it so look-alike markers in the data are not believed.
         boundaryId: newBoundaryId(), attachments, customPrompt };
       // Everything shown to the user goes through here.
-      ctx.sendChunk = (delta) => { if (delta) safePost({ type: "CHUNK", delta, requestId }); };
+      ctx.sendChunk = (delta) => {
+        if (!delta) return;
+        streamedChars += delta.length;
+        safePost({ type: "CHUNK", delta, requestId });
+      };
       const normalizedImages = Array.isArray(images) ? images.filter((img) => img && typeof img.dataUrl === "string" && /^data:image\/(jpeg|png|gif|webp);base64,/i.test(img.dataUrl)) : [];
       if (normalizedImages.length !== (Array.isArray(images) ? images.length : 0)) throw new Error(t(lang, "bg_error_imagesEncoding"));
+      // A model with a per-request image limit (catalog `maxImages`) never
+      // gets more image parts than it accepts: Groq's Qwen 3.8 27B refuses the
+      // whole request with HTTP 400 "Too many images provided. This model
+      // supports up to 3 images". The panel already sizes what it sends (the
+      // user's own images first, then the page visuals); this is the boundary
+      // that holds for any caller. The list is in priority order, so the cut
+      // keeps its start.
+      const requestImages = normalizedImages.length > modelMaxImages(model) ? normalizedImages.slice(0, modelMaxImages(model)) : normalizedImages;
+      // How many of the images, counted from the END of the list, are the
+      // automatic page visuals (the page's images and the screenshot). The
+      // panel lists them last and counts them here; unlike the user's own
+      // images they are optional context. A count that is not a positive
+      // integer counts for nothing, one longer than the list for what the
+      // list holds.
+      const pageVisualCount = Number.isSafeInteger(pageVisuals) && pageVisuals > 0
+        ? Math.min(pageVisuals, requestImages.length)
+        : 0;
 
       // Image-based fact check: the user attached image(s) and clicked Fact
       // Check. It must evaluate only the attached image(s) with no webpage /
@@ -828,7 +853,7 @@ chrome.runtime.onConnect.addListener((port) => {
         });
         if (research) effectiveQuestion = research.prompt;
       }
-      const runProvider = async (q, pc, callCtx = ctx) => {
+      const runProvider = async (q, pc, callCtx = ctx, sentImages = requestImages) => {
         // Isolate each provider call with its own AbortController linked to the
         // request-level abortController. If readSse() times out and calls
         // callCtx.abort(), only this attempt is aborted — abortController.signal
@@ -852,7 +877,7 @@ chrome.runtime.onConnect.addListener((port) => {
           truncatedByLength: false,
         };
         try {
-          await dispatchProvider(model, q, pc, requestHistory, normalizedImages, attemptCtx);
+          await dispatchProvider(model, q, pc, requestHistory, sentImages, attemptCtx);
         } finally {
           abortController.signal.removeEventListener("abort", onParentAbort);
           if (attemptCtx.truncatedByLength) callCtx.truncatedByLength = true;
@@ -963,7 +988,29 @@ chrome.runtime.onConnect.addListener((port) => {
           }
         }
       } else {
-        await runProvider(effectiveQuestion, requestPageContextFinal);
+        // The page visuals are optional context. A provider can refuse the
+        // request as too large WITH them: Groq's free tier estimates every
+        // image at ~2,050 input tokens against 7,000 a minute for Qwen 3.8 27B,
+        // so three page images are HTTP 413 "Request too large ... (ITPM)"
+        // although the model takes three images (measured 2027-01-02). Then the
+        // request is sent ONCE more without them, and the panel is told. Only
+        // that: nothing is retried after any text was shown, a rate refusal is
+        // not made smaller, the user's own images are never dropped, and a
+        // second refusal is reported as usual.
+        try {
+          await runProvider(effectiveQuestion, requestPageContextFinal);
+        } catch (err) {
+          const tooLargeWithVisuals = pageVisualCount > 0
+            && streamedChars === 0
+            && err?.name !== "AbortError"
+            && classifyProviderFailure(err?.message || String(err)) === "size";
+          if (!tooLargeWithVisuals) throw err;
+          safePost({ type: "NOTICE", text: t(lang, "bg_notice_pageVisualsDroppedTooLarge", { count: String(pageVisualCount) }), requestId });
+          // The question's note that current-page visuals are attached would
+          // otherwise describe image parts that no longer arrive.
+          const questionWithoutVisuals = String(effectiveQuestion || "").replace(PAGE_VISUALS_BLOCK_RE, "").replace(/\n{3,}/g, "\n\n").trimEnd();
+          await runProvider(questionWithoutVisuals, requestPageContextFinal, ctx, requestImages.slice(0, requestImages.length - pageVisualCount));
+        }
       }
 
       ctx.lineTranslator?.finish();

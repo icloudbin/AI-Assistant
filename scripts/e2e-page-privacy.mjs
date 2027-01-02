@@ -22,6 +22,10 @@
 // *.test-site.example name is mapped to it); the panel is opened as a tab next to
 // the website's tab and the website's tab is brought to the front, which is what a
 // side panel sees: "the page the user is looking at".
+//
+// A third local server impersonates api.groq.com and refuses more image parts
+// than its Qwen model takes in one request (the real endpoint's rule), so the
+// panel's own image accounting is checked against a provider that enforces it.
 
 import os from "node:os";
 import fs from "node:fs";
@@ -119,16 +123,89 @@ const tavilyServer = https.createServer(
 await new Promise((r) => tavilyServer.listen(0, "127.0.0.1", r));
 const tavilyPort = tavilyServer.address().port;
 
+// ---- fake Groq (a model with a per-request image limit) ----------------------
+// The real endpoint's rule for qwen/qwen3.8-27b, observed live 2027-01-02: at
+// most 3 image parts in the WHOLE request (3 -> HTTP 200; 4, 5, and 2 + 2
+// spread over two messages -> HTTP 400 with this message).
+//
+// `tier`: "none" enforces that count only. "free" adds the free tier's input
+// admission, measured the same day: 7,000 input tokens a minute (ITPM) and a
+// flat ~2,050 of them for every image, whatever its size - so three image
+// parts next to a page of text are HTTP 413 although the model takes three
+// images. A request's text is estimated at four characters per token.
+const GROQ_IMAGE_LIMIT = 3;
+const GROQ_IMAGE_TOKENS = 2050;
+const GROQ_FREE_ITPM = 7000;
+execFileSync("openssl", [
+  "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+  "-keyout", path.join(tmp, "groq-key.pem"), "-out", path.join(tmp, "groq-cert.pem"),
+  "-subj", "/CN=api.groq.com", "-addext", "subjectAltName=DNS:api.groq.com",
+], { stdio: "ignore" });
+
+const groq = { requests: [], tier: "none" };
+const groqServer = https.createServer(
+  { key: fs.readFileSync(path.join(tmp, "groq-key.pem")), cert: fs.readFileSync(path.join(tmp, "groq-cert.pem")) },
+  (req, res) => {
+    let raw = "";
+    req.on("data", (c) => { raw += c; });
+    req.on("end", () => {
+      groq.requests.push(raw);
+      const parts = imageParts(raw).length;
+      if (parts > GROQ_IMAGE_LIMIT) {
+        res.writeHead(400, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: { message: "Too many images provided.  This model supports up to 3 images", type: "invalid_request_error" } }));
+        return;
+      }
+      const estimated = textTokens(raw) + GROQ_IMAGE_TOKENS * parts;
+      if (groq.tier === "free" && estimated > GROQ_FREE_ITPM) {
+        res.writeHead(413, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: { message: `Request too large for model \`qwen/qwen3.8-27b\` in organization \`org_test\` service tier \`on_demand\` on input tokens per minute (ITPM): Limit 7000, Requested ${estimated}, please reduce your message size and try again.`, type: "invalid_request_error" } }));
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "default answer" } }] })}\n\n`);
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`);
+      res.end();
+    });
+  },
+);
+await new Promise((r) => groqServer.listen(0, "127.0.0.1", r));
+const groqPort = groqServer.address().port;
+// The data URLs of the image parts of a chat request, over all its messages.
+const imageParts = (raw) => {
+  let messages = [];
+  try { messages = JSON.parse(raw || "{}").messages || []; } catch { /* not a chat request */ }
+  return messages.flatMap((m) => (Array.isArray(m.content) ? m.content : []))
+    .filter((part) => part?.type === "image_url").map((part) => part.image_url?.url || "");
+};
+// A chat request's text, as the free tier's admission estimates it (see
+// GROQ_FREE_ITPM).
+const textTokens = (raw) => {
+  let messages = [];
+  try { messages = JSON.parse(raw || "{}").messages || []; } catch { /* not a chat request */ }
+  const chars = messages.reduce((total, m) => total + (typeof m.content === "string"
+    ? m.content.length
+    : (m.content || []).reduce((n, part) => n + (part?.text?.length || 0), 0)), 0);
+  return Math.ceil(chars / 4);
+};
+
 // ---- fake website ------------------------------------------------------------
 const HOSTS = {
   plain: "plain.test-site.example", // an ordinary site
   comments: "comments.test-site.example", // comments named only by data-testid (no "comment" id/class)
   shadow: "shadow.test-site.example", // the whole article renders inside OPEN shadow roots
   closedShadow: "closed-shadow.test-site.example", // a CLOSED shadow root plus ordinary light-DOM text
+  gallery: "gallery.test-site.example", // more usable images than a 3-image model may take
 };
 const PAGE_MARKER = "PLAINMARK";
 const sentence = (marker) => `${marker} is the text of this test page, written as several complete sentences so that the page extractor treats it as readable article content.`;
 const articleHtml = (marker) => `<!doctype html><html><head><meta charset="utf-8"><title>${marker} Title</title></head><body><main><h1>${marker} Heading</h1>${`<p>${sentence(marker)}</p>`.repeat(6)}<p><img src="/bigblue.png" width="200" height="200" alt="blue test image"></p><form><label for="account-reference">FORM_LABEL_MARK Account reference</label><input id="account-reference" name="account-reference" value="FORMVALUE_MARK"><label for="details">FORM_DETAILS_LABEL Details</label><textarea id="details">FORMTEXTAREA_MARK</textarea><label for="status">FORM_STATUS_LABEL Status</label><select id="status"><option>Draft</option><option selected>FORMSELECT_MARK Submitted</option></select><input type="password" aria-label="Password" value="PASSWORD_SHOULD_NOT_LEAK"><input type="hidden" value="HIDDEN_SHOULD_NOT_LEAK"></form></main></body></html>`;
+
+// Pages with usable images for the page visuals: each image is larger than the
+// extractor's 120 px minimum and none is named like noise (logo, banner, ...),
+// so all are candidates. Five images ("Gallery") or exactly two ("Pair").
+const GALLERY_MARKER = "GALLERYMARK";
+const galleryHtml = (count, title) => `<!doctype html><html><head><meta charset="utf-8"><title>${GALLERY_MARKER} ${title}</title></head><body><main><h1>${GALLERY_MARKER} Heading</h1>${`<p>${sentence(GALLERY_MARKER)}</p>`.repeat(6)}${GALLERY_PNG.slice(0, count).map((_, i) => `<p><img src="/gallery-${i + 1}.png" width="200" height="200" alt="gallery image ${i + 1}"></p>`).join("")}</main></body></html>`;
 
 // An X (Twitter) status page look-alike, served at x.com itself (mapped to this
 // server in the browser's DNS rules) because the extractor keys on the real
@@ -220,9 +297,16 @@ const closedShadowHtml = () => `<!doctype html><html><head><meta charset="utf-8"
 </body></html>`;
 
 const webServer = http.createServer((req, res) => {
-  if (new URL(req.url, "http://127.0.0.1").pathname === "/bigblue.png") {
+  const pathname = new URL(req.url, "http://127.0.0.1").pathname;
+  if (pathname === "/bigblue.png") {
     res.writeHead(200, { "content-type": "image/png" });
     res.end(BLUE_PNG);
+    return;
+  }
+  const galleryImage = /^\/gallery-([1-5])\.png$/.exec(pathname);
+  if (galleryImage) {
+    res.writeHead(200, { "content-type": "image/png" });
+    res.end(GALLERY_PNG[Number(galleryImage[1]) - 1]);
     return;
   }
   res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
@@ -232,6 +316,7 @@ const webServer = http.createServer((req, res) => {
     : host === X_POST_HOST ? xStatusHtml()
     : host === HOSTS.shadow ? shadowHtml()
     : host === HOSTS.closedShadow ? closedShadowHtml()
+    : host === HOSTS.gallery ? (pathname === "/pair" ? galleryHtml(2, "Pair") : galleryHtml(5, "Gallery"))
     : articleHtml(PAGE_MARKER),
   );
 });
@@ -244,7 +329,7 @@ const context = await chromium.launchPersistentContext(path.join(tmp, "profile")
   args: [
     `--disable-extensions-except=${extDir}`,
     `--load-extension=${extDir}`,
-    `--host-resolver-rules=MAP api.deepseek.com 127.0.0.1:${apiPort},MAP api.tavily.com 127.0.0.1:${tavilyPort},MAP *.test-site.example 127.0.0.1,MAP x.com 127.0.0.1`,
+    `--host-resolver-rules=MAP api.deepseek.com 127.0.0.1:${apiPort},MAP api.tavily.com 127.0.0.1:${tavilyPort},MAP api.groq.com 127.0.0.1:${groqPort},MAP *.test-site.example 127.0.0.1,MAP x.com 127.0.0.1`,
     "--ignore-certificate-errors",
     "--no-proxy-server",
   ],
@@ -297,6 +382,21 @@ function solidPng(w, h, [r, g, b]) {
 const BLUE_PNG = solidPng(200, 200, [30, 60, 220]);
 const BLUE_SEGMENT = BLUE_PNG.toString("base64").slice(160, 220);
 const RED_PNG_B64 = solidPng(200, 200, [220, 30, 30]).toString("base64");
+
+// Five solid 200x200 PNGs in different colours for the gallery page. Solid
+// colours compress to nearly the same bytes (only the first row carries the
+// colour), so each image is told apart by a slice that occurs in none of the
+// others: it shows, from the provider's request, WHICH page images arrived.
+const GALLERY_PNG = [[220, 30, 30], [30, 180, 30], [30, 30, 220], [230, 200, 20], [150, 30, 200]].map((rgb) => solidPng(200, 200, rgb));
+const GALLERY_B64 = GALLERY_PNG.map((png) => png.toString("base64"));
+const GALLERY_SEGMENT = GALLERY_B64.map((b64, i) => {
+  const others = GALLERY_B64.filter((_, j) => j !== i);
+  for (let at = 40; at + 48 <= b64.length; at++) {
+    const slice = b64.slice(at, at + 48);
+    if (others.every((other) => !other.includes(slice))) return slice;
+  }
+  return "";
+});
 const dropFile = (panel, b64, name) => panel.evaluate(([data, fileName]) => {
   const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
   const dt = new DataTransfer();
@@ -379,6 +479,8 @@ try {
   async function scenario({ seed = {}, web = null, speech = false }, body) {
     provider.requests = [];
     tavily.queries = [];
+    groq.requests = [];
+    groq.tier = "none";
     await reset(seed);
     const opened = [];
     const sites = {};
@@ -750,6 +852,128 @@ try {
       assert.ok(/data:image\/png;base64,/.test(made), "the user image did not reach the request");
       assert.ok(!made.includes(BLUE_SEGMENT), "the page's image was stacked onto the user's dropped image");
       assert.ok(!/\n\[1\] /.test(made), "the numbered-lines protocol ran for a summarize");
+    });
+  });
+
+  // ===================== per-request image limit =====================
+  // Groq's Qwen 3.8 27B takes at most 3 image parts in the whole request (the
+  // fake Groq server above refuses more, with the real endpoint's message). A
+  // quick action on a visual page used to send up to 4 page images plus the
+  // screenshot and fail every time with "HTTP 400 Too many images provided".
+
+  const limitedModel = { imageNoticeAcknowledged: true, pageVisualsEnabled: true, groqApiKey: "test-key", selectedModelId: "groq-qwen3.8-27b" };
+  const bubbleTexts = (panel, cls) => panel.$$eval(`.bubble.${cls}`, (els) => els.map((el) => el.textContent));
+  const readyImages = (panel) => panel.$$eval("#attachmentList .attachment-state", (els) => els.map((el) => el.textContent))
+    .then((texts) => texts.filter((text) => /ready/i.test(text)).length);
+
+  await test("a model with a 3-image limit: a quick action on an image-rich page sends the first 3 page images, no screenshot, and is answered", async () => {
+    assert.equal(new Set(GALLERY_SEGMENT).size, GALLERY_SEGMENT.length, "the test cannot tell the gallery images apart");
+    await scenario({ seed: limitedModel, web: HOSTS.gallery }, async ({ panel }) => {
+      await waitBar(panel, `${GALLERY_MARKER} Gallery`);
+      assert.equal(await panel.inputValue("#modelSelect"), "groq-qwen3.8-27b", "the seeded model was not selected");
+      await quickAction(panel, "#quickExplainBtn");
+      assert.equal(groq.requests.length, 1, "the request did not reach the Groq endpoint exactly once");
+      const raw = groq.requests[0];
+      const parts = imageParts(raw);
+      assert.equal(parts.length, 3, `${parts.length} image parts went to a model that takes 3`);
+      assert.deepEqual(parts.map((url) => GALLERY_SEGMENT.findIndex((segment) => url.includes(segment))), [0, 1, 2], "the first three page images, in document order, go");
+      assert.ok(!parts.some((url) => url.startsWith("data:image/jpeg")), "the screenshot went too although the page images fill the limit");
+      assert.ok(lastUserText(raw).includes("3 current-page visual inputs are attached"), "the question does not state the number of visuals actually sent");
+      // Said, not dropped silently - and not reported as images that failed to load.
+      const notices = await bubbleTexts(panel, "notice");
+      assert.ok(notices.some((text) => /accepts at most 3 images per request: 3 page image\(s\) were sent and 2 more/.test(text)), `the page images left out are not announced: ${JSON.stringify(notices)}`);
+      assert.ok(!notices.some((text) => /could not be loaded/.test(text)), `loadable images were reported as unreadable: ${JSON.stringify(notices)}`);
+    });
+  });
+
+  await test("a model with a 3-image limit: the screenshot still goes when the page images leave a slot free", async () => {
+    await scenario({ seed: limitedModel, web: HOSTS.plain }, async ({ panel }) => {
+      await waitBar(panel, `${PAGE_MARKER} Title`);
+      await quickAction(panel, "#quickExplainBtn");
+      assert.equal(groq.requests.length, 1, "the request did not reach the Groq endpoint exactly once");
+      const raw = groq.requests[0];
+      const parts = imageParts(raw);
+      assert.equal(parts.filter((url) => url.includes(BLUE_SEGMENT)).length, 1, "the page's own image was not sent");
+      assert.equal(parts.filter((url) => url.startsWith("data:image/jpeg")).length, 1, "the screenshot was not sent although a slot was free");
+      assert.equal(parts.length, 2, `expected the page image and the screenshot, got ${parts.length} part(s)`);
+      assert.ok(lastUserText(raw).includes("2 current-page visual inputs are attached"), "the question does not state the number of visuals actually sent");
+      assert.ok(!(await bubbleTexts(panel, "notice")).some((text) => /accepts at most/.test(text)), "nothing was left out, yet the limit was announced");
+    });
+  });
+
+  await test("a model with a 3-image limit: four attached images are refused before anything is sent, and stay attached", async () => {
+    await scenario({ seed: limitedModel, web: HOSTS.plain }, async ({ panel }) => {
+      await waitBar(panel, `${PAGE_MARKER} Title`);
+      for (const n of [1, 2, 3, 4]) await dropFile(panel, RED_PNG_B64, `dropped-${n}.png`);
+      await waitFor(async () => (await readyImages(panel)) === 4, "the four dropped images to be ready");
+      await panel.click("#quickExplainBtn");
+      await waitFor(async () => (await bubbleTexts(panel, "error")).some((text) => /accepts at most 3 images per request, but 4 are attached/.test(text)), "the refusal message");
+      assert.equal(groq.requests.length, 0, "a request carrying four images went out");
+      assert.equal(await readyImages(panel), 4, "the attached images were dropped or cleared");
+      assert.equal(await sendEnabled(panel), true, "the composer stayed locked");
+    });
+  });
+
+  await test("a model without an image limit is unchanged on the same page: 4 page images and the screenshot", async () => {
+    await scenario({ seed: { imageNoticeAcknowledged: true, pageVisualsEnabled: true }, web: HOSTS.gallery }, async ({ panel }) => {
+      await waitBar(panel, `${GALLERY_MARKER} Gallery`);
+      assert.equal(await panel.inputValue("#modelSelect"), "deepseek-flash", "the default model was not selected");
+      await quickAction(panel, "#quickExplainBtn");
+      const raw = provider.requests.join("\n");
+      const parts = imageParts(raw);
+      assert.deepEqual(parts.map((url) => GALLERY_SEGMENT.findIndex((segment) => url.includes(segment))), [0, 1, 2, 3, -1], "the first four page images, in document order");
+      assert.ok(parts[4]?.startsWith("data:image/jpeg"), "the screenshot no longer goes next to the full set of page images");
+      assert.equal(parts.length, 5, `expected 4 page images and the screenshot, got ${parts.length} part(s)`);
+      assert.ok(!(await bubbleTexts(panel, "notice")).some((text) => /accepts at most/.test(text)), "a model limit was announced for a model without one");
+    });
+  });
+
+  // The free tier's input admission (the fake Groq's "free" tier, with the
+  // numbers measured live 2027-01-02): three image parts next to the page are
+  // HTTP 413 "Request too large ... (ITPM)" although the model takes three
+  // images. The page visuals are optional context, so the request goes out
+  // once more without them.
+
+  await test("free tier: refused as too large with 3 page images, the request is sent again without them and answered", async () => {
+    await scenario({ seed: limitedModel, web: HOSTS.gallery }, async ({ panel }) => {
+      groq.tier = "free";
+      await waitBar(panel, `${GALLERY_MARKER} Gallery`);
+      await quickAction(panel, "#quickExplainBtn");
+      assert.equal(groq.requests.length, 2, `expected the refused request and one retry, got ${groq.requests.length}`);
+      assert.equal(imageParts(groq.requests[0]).length, 3, "the refused request did not carry the three page images");
+      const retry = groq.requests[1];
+      assert.equal(imageParts(retry).length, 0, "the retry still carries an image");
+      assert.ok(!lastUserText(retry).includes("CURRENT PAGE VISUALS"), "the retry still says that visuals are attached");
+      assert.ok(lastUserText(retry).includes(GALLERY_MARKER), "the retry lost the page text");
+      const notices = await bubbleTexts(panel, "notice");
+      assert.ok(notices.some((text) => /too large with the 3 current-page image\(s\) attached/.test(text)), `the user was not told: ${JSON.stringify(notices)}`);
+      assert.deepEqual(await bubbleTexts(panel, "error"), [], "the retry was refused as well");
+    });
+  });
+
+  await test("free tier: a page with two images (two page images and the screenshot) is refused once and answered without them", async () => {
+    await scenario({ seed: limitedModel, web: { host: HOSTS.gallery, path: "/pair" } }, async ({ panel }) => {
+      groq.tier = "free";
+      await waitBar(panel, `${GALLERY_MARKER} Pair`);
+      await quickAction(panel, "#quickExplainBtn");
+      assert.equal(groq.requests.length, 2, `expected the refused request and one retry, got ${groq.requests.length}`);
+      const first = imageParts(groq.requests[0]);
+      assert.equal(first.filter((url) => url.startsWith("data:image/jpeg")).length, 1, "the screenshot was not attached next to the two page images");
+      assert.equal(first.length, 3, `the first request carried ${first.length} image part(s)`);
+      assert.equal(imageParts(groq.requests[1]).length, 0, "the retry still carries an image");
+      assert.ok((await bubbleTexts(panel, "notice")).some((text) => /too large with the 3 current-page image\(s\) attached/.test(text)), "the user was not told");
+      assert.deepEqual(await bubbleTexts(panel, "error"), [], "the retry was refused as well");
+    });
+  });
+
+  await test("free tier: two image parts fit, so a page with one image is answered on the first request", async () => {
+    await scenario({ seed: limitedModel, web: HOSTS.plain }, async ({ panel }) => {
+      groq.tier = "free";
+      await waitBar(panel, `${PAGE_MARKER} Title`);
+      await quickAction(panel, "#quickExplainBtn");
+      assert.equal(groq.requests.length, 1, "a request that fits was sent again");
+      assert.equal(imageParts(groq.requests[0]).length, 2, "the page image and the screenshot were not both sent");
+      assert.ok(!(await bubbleTexts(panel, "notice")).some((text) => /too large/.test(text)), "nothing was refused, yet the user was told it was");
     });
   });
 

@@ -211,7 +211,39 @@ try {
     );
     eq("count cap keeps four", r.images.length, 4);
     eq("count cap skips the rest", r.skipped, 1);
+    eq("the image the cap leaves out loaded fine: it is reported as dropped", r.dropped, 1);
     ok("cap keeps document order", r.images.every((i) => i.name !== "Web image 5"));
+  }
+  // A model's per-request image limit (maxCount 3) on an image-rich page: the
+  // first three loadable images go in document order, a source that did not
+  // load is jumped over, and the loadable images beyond the limit are `dropped`
+  // (and stay part of `skipped`, the number of requested images not sent).
+  {
+    const r = collectPageImageResults(
+      ["https://a/1", "https://a/2", "https://a/3", "https://a/4", "https://a/5", "https://a/6"],
+      [img1, { url: "https://a/2" }, img3, img4, img5],
+      { maxCount: 3 }
+    );
+    eq("model limit keeps three", r.images.length, 3);
+    eq("model limit keeps document order", r.images.map((i) => i.name).join(","), "Web image 1,Web image 2,Web image 3");
+    ok("a source that did not load is jumped over, not counted against the limit", r.images[2].dataUrl === img4.dataUrl);
+    eq("skipped is every requested image that was not sent", r.skipped, 3);
+    eq("dropped is the loadable part of it", r.dropped, 1);
+    eq("unreadable = skipped - dropped", r.skipped - r.dropped, 2);
+  }
+  // An image over the total-byte budget is a size skip, not a cap drop - even
+  // where the count cap would have left it out anyway. (Four candidates: the
+  // list is capped at maxCount * 2.)
+  {
+    const r = collectPageImageResults(
+      ["https://a/1", "https://a/2", "https://a/3", "https://a/4"],
+      [img1, { url: "https://a/2", dataUrl: dataUrl(1000) }, img3, img4],
+      { maxCount: 2, maxTotalBytes: 400 }
+    );
+    eq("size skip with a tight cap: two images kept", r.images.length, 2);
+    ok("the oversized image is jumped over", r.images[1].dataUrl === img3.dataUrl);
+    eq("one skipped by size, one by the cap", r.skipped, 2);
+    eq("only the loadable follower is a cap drop", r.dropped, 1);
   }
   // Total-byte cap: an image that would overflow is skipped, later smaller ones fit.
   {
@@ -249,6 +281,14 @@ try {
     eq("default count cap is PAGE_IMAGE_MAX_COUNT", r.images.length, PAGE_IMAGE_MAX_COUNT);
     eq("default requested cap", r.requested, 8);
     eq("default skipped accounting", r.skipped, 4);
+    eq("all four were loadable: all four are cap drops", r.dropped, 4);
+  }
+  // Nothing beyond the cap: no drops, with or without unreadable sources.
+  {
+    eq("no cap drop when everything fits", collectPageImageResults(["https://a/1"], [img1]).dropped, 0);
+    const r = collectPageImageResults(["https://a/1", "https://a/2"], [img1], { maxCount: 1 });
+    eq("an unreadable source is not a cap drop", r.dropped, 0);
+    eq("an unreadable source is still skipped", r.skipped, 1);
   }
   // A single image over the whole total budget: skipped, not truncated
   // silently. (The per-image cap lives in the in-page fetch, not here.)

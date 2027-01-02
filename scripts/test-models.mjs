@@ -7,6 +7,7 @@ import {
   MAX_PAGE_CONTEXT_CHARS,
   DEFAULT_MAX_PAGE_CHARS,
   modelSupportsVision,
+  modelMaxImages,
   findModelById,
   findKnownModel,
   resolveModelId,
@@ -35,6 +36,7 @@ for (const m of MODELS) {
   assert.ok(typeof m.provider === "string" && m.provider, `model ${m.id} has provider`);
   assert.ok(typeof m.apiModel === "string" && m.apiModel, `model ${m.id} has apiModel`);
   assert.ok(typeof m.maxPageChars === "number" && m.maxPageChars > 0, `model ${m.id} has maxPageChars`);
+  if (m.maxImages !== undefined) assert.ok(Number.isSafeInteger(m.maxImages) && m.maxImages > 0, `model ${m.id} declares a positive integer maxImages`);
 }
 
 // ---------- 2. Vision capability flags (#7 regression guard) ----------
@@ -69,6 +71,22 @@ assert.equal(findKnownModel("groq-qwen3.8-27b").preview, true, "groq-qwen3.8-27b
 assert.equal(findKnownModel("groq-gpt-oss-120b").preview, undefined, "production models carry no preview flag");
 assert.equal(findKnownModel("groq-gpt-oss-20b").preview, undefined, "production models carry no preview flag");
 assert.equal(findKnownModel("deepseek-flash").preview, undefined, "the default model is not preview");
+
+// ---------- 2d. Per-request image limit (live-probed 2027-01-02) ----------
+// Groq's Qwen 3.8 27B takes at most 3 image parts in the WHOLE request: 3 in
+// one message -> HTTP 200; 4, 5, and 2 + 2 spread over two messages -> HTTP 400
+// "Too many images provided.  This model supports up to 3 images". The quick
+// actions used to send up to 4 page images plus the screenshot and fail.
+assert.equal(findKnownModel("groq-qwen3.8-27b").maxImages, 3, "groq-qwen3.8-27b accepts at most 3 images per request");
+assert.equal(modelMaxImages(findKnownModel("groq-qwen3.8-27b")), 3, "modelMaxImages returns the declared limit");
+// DeepSeek accepted 5 images in the same probe and declares nothing; NVIDIA's
+// image input answered HTTP 503 that day, so no limit is known for it.
+assert.equal(modelMaxImages(findKnownModel("deepseek-flash")), Infinity, "deepseek-flash declares no image limit");
+assert.equal(modelMaxImages(findKnownModel("nvidia-nemotron-3.5-super-vl-120b")), Infinity, "Nemotron Super VL declares no image limit");
+assert.equal(modelMaxImages(findKnownModel("groq-gpt-oss-120b")), Infinity, "a text-only model declares no image limit (vision: false stops its images earlier)");
+assert.equal(modelMaxImages(null), Infinity, "no model means no limit");
+assert.equal(modelMaxImages({ maxImages: 0 }), Infinity, "zero is not a limit");
+assert.equal(modelMaxImages({ maxImages: 2.5 }), Infinity, "a fractional value is not a limit");
 
 // ---------- 3. Resolving aliases ----------
 assert.equal(resolveModelId("deepseek-flash"), "deepseek-flash");

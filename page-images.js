@@ -120,8 +120,11 @@ export function dataUrlByteLength(dataUrl) {
 
 // Pure result accounting for the in-page fetch (no chrome.* calls): dedupes
 // the requested URLs, keeps their order, enforces the count and total-byte
-// caps, and reports how many of the requested images were skipped (CORS-
-// refusing sources, oversize, timeouts, failed injections).
+// caps, and reports how many of the requested images were not sent (`skipped`:
+// CORS-refusing sources, oversize, timeouts, failed injections, and the ones
+// the count cap left out). `dropped` is the part of `skipped` that loaded fine
+// and is left out by the count cap alone - a model's per-request image limit
+// (models.js maxImages), not a source that could not be read.
 export function collectPageImageResults(requestedUrls, results, opts = {}) {
   const maxCount = opts.maxCount ?? PAGE_IMAGE_MAX_COUNT;
   const maxTotalBytes = opts.maxTotalBytes ?? PAGE_IMAGE_MAX_TOTAL_BYTES;
@@ -139,14 +142,20 @@ export function collectPageImageResults(requestedUrls, results, opts = {}) {
   }
   const images = [];
   let totalBytes = 0;
+  let dropped = 0;
   for (const url of requested) {
-    if (images.length >= maxCount) break;
     const dataUrl = byUrl.get(url);
     if (!dataUrl) continue;
     const imageBytes = dataUrlByteLength(dataUrl);
     if (totalBytes + imageBytes > maxTotalBytes) continue;
+    // Earlier (document-order) images win: this one would fit, only the count
+    // cap holds it back.
+    if (images.length >= maxCount) {
+      dropped++;
+      continue;
+    }
     totalBytes += imageBytes;
     images.push({ name: `Web image ${images.length + 1}`, dataUrl });
   }
-  return { images, skipped: requested.length - images.length, requested: requested.length };
+  return { images, skipped: requested.length - images.length, dropped, requested: requested.length };
 }
